@@ -2,12 +2,13 @@
   "name": "Dekont Takip Pro",
   "short_name": "Dekont Takip",
   "description": "MESEM Okulları için 7/24 Hızlı Dekont Takip, Otomatik PDF Kontrol ve Google Drive Arşiv Uygulaması",
-  "start_url": "./",
+  "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
   "orientation": "any",
+  "lang": "tr",
   "icons": [
     {
       "src": "./icon-192.png",
@@ -37,7 +38,18 @@
       "files": [
         {
           "name": "receipt",
-          "accept": ["application/pdf", "image/*", ".pdf", ".jpg", ".jpeg", ".png", ".webp"]
+          "accept": [
+            "application/pdf",
+            ".pdf",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/*",
+            ".jpg",
+            ".jpeg",
+            ".png",
+            ".webp"
+          ]
         }
       ]
     }

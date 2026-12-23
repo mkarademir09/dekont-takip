@@ -13,7 +13,7 @@ import {
   toast,
 } from "./utils.js";
 
-export async function renderPortal(container, { user, onLogout }) {
+export async function renderPortal(container, { user, initialSharedFiles = [], onSharedConsumed, onLogout }) {
   let state = {
     statusFilter: "ACTIONABLE", // ACTIONABLE (Bekliyor+Eksik+Ret), ALL, KONTROL, ONAYLANDI
     month: "ALL",
@@ -23,15 +23,16 @@ export async function renderPortal(container, { user, onLogout }) {
     counts: {},
     filters: { months: [], businesses: [] },
     submissionOpen: user.school?.submission_open ?? true,
-    sharedFiles: [],
+    sharedFiles: [...initialSharedFiles],
     loading: true,
   };
 
-  // Check if user arrived via Android WhatsApp -> Share -> Dekont Takip PWA
-  const shared = await consumeSharedFilesFromCache();
-  if (shared.length > 0) {
-    state.sharedFiles = shared;
-    toast(`${shared.length} paylaşılan dekont yüklendi! Aşağıdan öğrenci seçin.`, "success");
+  if (state.sharedFiles.length === 0) {
+    const shared = await consumeSharedFilesFromCache();
+    if (shared.length > 0) {
+      state.sharedFiles = shared;
+      toast(`${shared.length} paylaşılan dekont yüklendi! Aşağıdan öğrenci seçin.`, "success");
+    }
   }
 
   async function loadData() {
@@ -81,6 +82,7 @@ export async function renderPortal(container, { user, onLogout }) {
       const res = await apiFetch(`/api/v1/files/upload/${rec.id}`, { method: "POST", body: fd });
       invalidateRecordCache(rec.id);
       state.sharedFiles = [];
+      if (onSharedConsumed) onSharedConsumed();
       if (res.auto_approved) {
         toast(`⚡ ${rec.student_name}: 4/4 otomatik doğrulandı ve ANINDA ONAYLANDI!`, "success");
       } else {

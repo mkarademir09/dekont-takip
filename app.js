@@ -1,16 +1,18 @@
-import { apiFetch, clearCaches, getToken, setToken } from "./api.js";
+import { apiFetch, clearCaches, getToken, invalidateRecordCache, setToken } from "./api.js";
 import { renderDashboard } from "./dashboard.js";
 import { renderLogin } from "./login.js";
 import { renderManagement } from "./management.js";
 import { renderPortal } from "./portal.js";
 import { createReviewController } from "./review.js";
-import { closeModal, esc, formatTL, openModal, toast } from "./utils.js";
+import { verifyPdfFileInBrowser } from "./pdf_verify_browser.js";
+import { closeModal, consumeSharedFilesFromCache, esc, formatBytes, formatTL, openModal, statusBadge, toast } from "./utils.js";
 
 const appRoot = document.getElementById("app");
 
 let currentUser = null;
 let activeSection = "KONTROL"; // DASHBOARD | KONTROL | EKSIK | BEKLIYOR | ONAYLANDI | RET | ALL | MANAGEMENT
 let pendingMgmtTab = "excel";
+let pendingSharedFiles = [];
 let selectedMonth = "ALL";
 let counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0, ALL: 0 };
 let filters = { months: [], teachers: [], businesses: [] };
@@ -35,11 +37,23 @@ async function boot() {
   const params = new URLSearchParams(window.location.search);
   const driveConnectedFlag = params.get("drive_connected");
   const driveError = params.get("drive_error");
-  if (driveConnectedFlag || driveError) {
+  const sharedFlag = params.get("shared");
+  if (driveConnectedFlag || driveError || sharedFlag) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
+  // Always check if Android Share Target delivered receipt file(s)
+  const sharedNow = await consumeSharedFilesFromCache();
+  if (sharedNow.length > 0) {
+    pendingSharedFiles = sharedNow;
+  } else if (sharedFlag === "err") {
+    toast("Paylaşılan dosya alınamadı, lütfen tekrar deneyin.", "warning");
+  }
+
   if (!getToken()) {
+    if (pendingSharedFiles.length > 0) {
+      toast(`📲 ${pendingSharedFiles.length} paylaşılan dekont hazır! Göndermek için giriş yapın.`, "info");
+    }
     showLogin();
     return;
   }
@@ -87,9 +101,201 @@ function mountAuthenticatedApp(initialSection = "KONTROL") {
   if (currentUser.role === "IDARE" || currentUser.role === "SUPER_ADMIN") {
     activeSection = initialSection;
     renderAdminShell();
+    if (pendingSharedFiles.length > 0) {
+      openSharedAssignModal(pendingSharedFiles);
+    }
   } else {
-    renderPortal(appRoot, { user: currentUser, onLogout: logout });
+    renderPortal(appRoot, {
+      user: currentUser,
+      initialSharedFiles: pendingSharedFiles,
+      onSharedConsumed: () => { pendingSharedFiles = []; },
+      onLogout: logout,
+    });
+    if (pendingSharedFiles.length > 0) {
+      openSharedAssignModal(pendingSharedFiles);
+    }
   }
+}
+
+async function openSharedAssignModal(filesList) {
+  if (!filesList || filesList.length === 0) return;
+  const box = openModal(`<div class="empty-state">📲 Paylaşılan dekont hazırlanıyor...</div>`, { wide: true });
+
+  let allRecords = [];
+  let filtersData = { months: [], teachers: [], businesses: [] };
+  let q = "";
+  let fTeacher = "ALL";
+  let fBiz = "ALL";
+  let fMonth = "ALL";
+  let onlyPending = true;
+  let uploading = false;
+
+  try {
+    const data = await apiFetch("/api/v1/records/");
+    allRecords = data.records || [];
+    filtersData = data.filters || filtersData;
+  } catch (err) {
+    toast(err.message, "error");
+    closeModal();
+    return;
+  }
+
+  // Preview thumbnail if first file is image
+  let previewHtml = "";
+  const first = filesList[0];
+  let objUrl = "";
+  if (first && (first.type || "").startsWith("image/")) {
+    objUrl = URL.createObjectURL(first);
+    previewHtml = `<img src="${objUrl}" alt="" style="width:54px; height:54px; object-fit:cover; border-radius:8px; border:1px solid var(--border);" />`;
+  } else {
+    previewHtml = `<div style="width:54px; height:54px; border-radius:8px; background:#fee2e2; color:#b91c1c; display:flex; align-items:center; justify-content:center; font-size:24px;">📄</div>`;
+  }
+
+  const cleanup = () => {
+    if (objUrl) { try { URL.revokeObjectURL(objUrl); } catch (_) {} }
+    closeModal();
+  };
+
+  function matchedRecords() {
+    const needle = q.trim().toLowerCase();
+    return allRecords.filter((r) => {
+      if (onlyPending && r.status === "ONAYLANDI") return false;
+      if (fMonth !== "ALL" && r.month !== fMonth) return false;
+      if (fTeacher !== "ALL" && r.teacher_name !== fTeacher) return false;
+      if (fBiz !== "ALL" && r.business_name !== fBiz) return false;
+      if (!needle) return true;
+      return (
+        (r.student_name || "").toLowerCase().includes(needle) ||
+        (r.business_name || "").toLowerCase().includes(needle) ||
+        (r.teacher_name || "").toLowerCase().includes(needle)
+      );
+    });
+  }
+
+  async function sendToRecord(rec) {
+    if (uploading) return;
+    uploading = true;
+    draw();
+    try {
+      const fd = new FormData();
+      const verifications = [];
+      for (const f of filesList) {
+        fd.append("files", f);
+        if ((f.type || "").includes("pdf") || (f.name || "").toLowerCase().endsWith(".pdf")) {
+          const v = await verifyPdfFileInBrowser(f, {
+            studentName: rec.student_name,
+            businessName: rec.business_name,
+            monthStr: rec.month,
+            expectedAmount: rec.expected_amount,
+            payDayStart: currentUser.school?.pay_day_start || 1,
+            payDayEnd: currentUser.school?.pay_day_end || 8,
+          });
+          verifications.push(v);
+        } else {
+          verifications.push(null);
+        }
+      }
+      fd.append("verifications", JSON.stringify(verifications));
+      const res = await apiFetch(`/api/v1/files/upload/${rec.id}`, { method: "POST", body: fd });
+      invalidateRecordCache(rec.id);
+      pendingSharedFiles = [];
+      if (res.auto_approved) {
+        toast(`⚡ ${rec.student_name}: 4/4 doğrulandı ve ANINDA ONAYLANDI!`, "success");
+      } else {
+        toast(`✅ ${rec.student_name} için dekont başarıyla Drive'a yüklendi!`, "success");
+      }
+      cleanup();
+      if (currentUser.role === "IDARE" || currentUser.role === "SUPER_ADMIN") {
+        clearCaches();
+        loadActiveSection();
+      } else {
+        mountAuthenticatedApp();
+      }
+    } catch (err) {
+      uploading = false;
+      toast(err.message, "error");
+      draw();
+    }
+  }
+
+  function draw() {
+    const list = matchedRecords();
+    const isAdmin = currentUser.role === "IDARE" || currentUser.role === "SUPER_ADMIN";
+    const mOpts = [`<option value="ALL">Tüm Aylar</option>`].concat((filtersData.months || []).map((m) => `<option value="${esc(m)}" ${m === fMonth ? "selected" : ""}>${esc(m)}</option>`)).join("");
+    const tOpts = [`<option value="ALL">Tüm Öğretmenler</option>`].concat((filtersData.teachers || []).map((t) => `<option value="${esc(t)}" ${t === fTeacher ? "selected" : ""}>${esc(t)}</option>`)).join("");
+    const bOpts = [`<option value="ALL">Tüm İşletmeler</option>`].concat((filtersData.businesses || []).map((b) => `<option value="${esc(b)}" ${b === fBiz ? "selected" : ""}>${esc(b)}</option>`)).join("");
+
+    box.innerHTML = `
+      <div class="card-header">
+        <div class="card-title">📲 Paylaşılan Dekontu Öğrenciye Gönder</div>
+        <button class="btn btn-ghost btn-sm" id="sa-close">✕</button>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:12px; background:var(--primary-soft); border:1px solid #c7d2fe; padding:12px; border-radius:10px; margin-bottom:14px;">
+        ${previewHtml}
+        <div style="min-width:0; flex:1;">
+          <div style="font-weight:800; font-size:13.5px; color:var(--primary); word-break:break-all;">${filesList.map((f) => esc(f.name)).join(", ")}</div>
+          <div style="font-size:12px; color:var(--text-muted);">${filesList.length} dosya (${formatBytes(filesList.reduce((a, b) => a + (b.size || 0), 0))}) • Aşağıdan öğrenciyi seçip Gönder'e dokunun.</div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:10px;">
+        <input class="input" id="sa-q" type="search" placeholder="🔍 Öğrenci veya işletme ara..." value="${esc(q)}" />
+        <select class="select" id="sa-month">${mOpts}</select>
+        ${isAdmin ? `<select class="select" id="sa-teacher">${tOpts}</select>` : ""}
+        ${currentUser.role !== "ISLETME" ? `<select class="select" id="sa-biz">${bOpts}</select>` : ""}
+      </div>
+
+      <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; margin-bottom:10px; cursor:pointer;">
+        <input type="checkbox" id="sa-only-pending" ${onlyPending ? "checked" : ""} />
+        <span>Sadece onaylanmamış (Bekleyen / Eksik / Ret) öğrencileri göster (${list.length})</span>
+      </label>
+
+      <div style="max-height:360px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding-right:4px;">
+        ${
+          uploading
+            ? `<div class="empty-state" style="padding:30px;">🚀 Dekont analiz ediliyor ve Google Drive'a yükleniyor...</div>`
+            : list.length === 0
+            ? `<div class="empty-state" style="padding:24px;">Eşleşen öğrenci bulunamadı.</div>`
+            : list
+                .slice(0, 60)
+                .map(
+                  (r) => `
+                  <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; background:var(--surface);">
+                    <div style="min-width:0;">
+                      <div style="font-weight:800; font-size:13.5px;">${esc(r.student_name)} ${statusBadge(r.status)}</div>
+                      <div style="font-size:12px; color:var(--text-muted); margin-top:2px;">🏢 ${esc(r.business_name)} • 📅 ${esc(r.month)} • 💰 ${formatTL(r.expected_amount)}</div>
+                    </div>
+                    <button type="button" class="btn btn-success btn-sm" data-sa-send="${r.id}">🚀 Gönder</button>
+                  </div>`
+                )
+                .join("")
+        }
+      </div>
+    `;
+
+    box.querySelector("#sa-close").onclick = () => { pendingSharedFiles = []; cleanup(); };
+    box.querySelector("#sa-q")?.addEventListener("input", (e) => {
+      q = e.target.value;
+      draw();
+      const inp = box.querySelector("#sa-q");
+      inp?.focus();
+      inp?.setSelectionRange(inp.value.length, inp.value.length);
+    });
+    box.querySelector("#sa-month")?.addEventListener("change", (e) => { fMonth = e.target.value; draw(); });
+    box.querySelector("#sa-teacher")?.addEventListener("change", (e) => { fTeacher = e.target.value; draw(); });
+    box.querySelector("#sa-biz")?.addEventListener("change", (e) => { fBiz = e.target.value; draw(); });
+    box.querySelector("#sa-only-pending")?.addEventListener("change", (e) => { onlyPending = e.target.checked; draw(); });
+
+    box.querySelectorAll("[data-sa-send]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rec = allRecords.find((x) => x.id === Number(btn.dataset.saSend));
+        if (rec) sendToRecord(rec);
+      });
+    });
+  }
+
+  draw();
 }
 
 function renderAdminShell() {

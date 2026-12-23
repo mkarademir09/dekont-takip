@@ -424,6 +424,10 @@ export default {
         return jsonResp({ status: "ok", version: "2.1.0-cloud" }, 200, request, env);
       }
 
+      if (path.endsWith("/share-target") && method === "POST") {
+        return Response.redirect(`${url.origin}/index.html?shared=err`, 303);
+      }
+
       if (!path.startsWith("/api/") && env.ASSETS) {
         return env.ASSETS.fetch(request);
       }

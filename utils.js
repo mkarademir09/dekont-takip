@@ -112,24 +112,49 @@ export function buildWhatsAppUrl(record, note, template) {
 
 // Reads files shared from Android WhatsApp -> Share -> Dekont Takip PWA
 export async function consumeSharedFilesFromCache() {
-  if (!("caches" in window)) return [];
+  const out = [];
+  // Method 1: Fetch via Service Worker endpoints (most reliable on Android Chrome)
   try {
-    const cache = await caches.open("dekont-share-target-v1");
-    const metaResp = await cache.match("/__shared_meta");
-    if (!metaResp) return [];
-    const meta = await metaResp.json();
-    const out = [];
-    for (const item of meta) {
-      const fResp = await cache.match(item.key);
-      if (fResp) {
-        const blob = await fResp.blob();
-        out.push(new File([blob], item.name, { type: item.type || blob.type }));
+    const metaResp = await fetch("./__shared_meta", { cache: "no-store" });
+    if (metaResp.ok) {
+      const meta = await metaResp.json();
+      if (Array.isArray(meta) && meta.length > 0) {
+        for (const item of meta) {
+          const fResp = await fetch(item.key, { cache: "no-store" });
+          if (fResp.ok) {
+            const blob = await fResp.blob();
+            out.push(new File([blob], item.name, { type: item.type || blob.type || "application/pdf" }));
+          }
+        }
       }
     }
-    const keys = await cache.keys();
-    await Promise.all(keys.map((k) => cache.delete(k)));
-    return out;
-  } catch (_) {
-    return [];
+  } catch (_) {}
+
+  // Method 2: Direct CacheStorage fallback
+  if (out.length === 0 && "caches" in window) {
+    try {
+      const cache = await caches.open("dekont-share-target-v1");
+      const metaResp = (await cache.match("./__shared_meta")) || (await cache.match("/__shared_meta"));
+      if (metaResp) {
+        const meta = await metaResp.json();
+        for (const item of meta) {
+          const fResp = (await cache.match(item.key)) || (await cache.match(item.key.replace(/^\./, "")));
+          if (fResp) {
+            const blob = await fResp.blob();
+            out.push(new File([blob], item.name, { type: item.type || blob.type || "application/pdf" }));
+          }
+        }
+      }
+    } catch (_) {}
   }
+
+  // Clear share cache once consumed
+  if (out.length > 0 && "caches" in window) {
+    try {
+      const cache = await caches.open("dekont-share-target-v1");
+      const keys = await cache.keys();
+      await Promise.all(keys.map((k) => cache.delete(k)));
+    } catch (_) {}
+  }
+  return out;
 }
