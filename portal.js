@@ -25,8 +25,166 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     filters: { months: [], businesses: [] },
     submissionOpen: user.school?.submission_open ?? true,
     sharedFiles: [...initialSharedFiles],
+    notifications: [],
+    unreadCount: 0,
+    lastNotifId: 0,
     loading: true,
   };
+
+  async function refreshNotifications({ notifySystem = false } = {}) {
+    try {
+      const res = await apiFetch("/api/v1/notifications");
+      const list = res.notifications || [];
+      const newestId = list[0]?.id || 0;
+      if (notifySystem && state.lastNotifId > 0 && newestId > state.lastNotifId) {
+        const fresh = list.filter((n) => n.id > state.lastNotifId && !n.is_read);
+        for (const n of fresh.slice(0, 3)) {
+          toast(`${n.title}: ${n.message}`, n.kind === "danger" ? "error" : n.kind === "warning" ? "warning" : "success");
+          if ("Notification" in window && Notification.permission === "granted") {
+            try { new Notification(n.title, { body: n.message, icon: "./icon-192.png" }); } catch (_) {}
+          }
+        }
+      }
+      if (newestId > state.lastNotifId) state.lastNotifId = newestId;
+      state.notifications = list;
+      state.unreadCount = res.unread_count || 0;
+      const badge = container.querySelector("#portal-notif-badge");
+      if (badge) {
+        badge.textContent = state.unreadCount;
+        badge.style.display = state.unreadCount > 0 ? "inline-flex" : "none";
+      }
+    } catch (_) {}
+  }
+
+  const pollTimer = setInterval(() => {
+    if (!document.body.contains(container)) { clearInterval(pollTimer); return; }
+    refreshNotifications({ notifySystem: true });
+  }, 45000);
+
+  function openNotificationsModal() {
+    const canAskPush = "Notification" in window && Notification.permission !== "granted";
+    const box = openModal(`
+      <div class="card-header">
+        <div class="card-title">🔔 Bildirimler (${state.unreadCount} yeni)</div>
+        <button class="btn btn-ghost btn-sm" id="nm-close">✕</button>
+      </div>
+      <div style="display:flex; gap:8px; justify-content:space-between; flex-wrap:wrap; margin-bottom:12px;">
+        ${canAskPush ? `<button class="btn btn-outline btn-sm" id="nm-enable-sys">🔔 Cihaz Bildirimlerine İzin Ver</button>` : `<span style="font-size:12px; color:var(--success); font-weight:600;">✅ Cihaz bildirimleri aktif</span>`}
+        ${state.unreadCount > 0 ? `<button class="btn btn-primary btn-sm" id="nm-read-all">✓ Tümünü Okundu İşaretle</button>` : ""}
+      </div>
+      <div style="display:flex; flex-direction:column; gap:8px; max-height:420px; overflow-y:auto;">
+        ${
+          state.notifications.length === 0
+            ? `<div class="empty-state" style="padding:24px;">Henüz bildirim bulunmuyor.</div>`
+            : state.notifications
+                .map(
+                  (n) => `
+                  <div style="padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:${n.is_read ? "var(--surface)" : "var(--primary-soft)"};">
+                    <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+                      <strong style="font-size:13px;">${esc(n.title)}</strong>
+                      <span style="font-size:11px; color:var(--text-muted);">${esc(formatDate(n.created_at))}</span>
+                    </div>
+                    <div style="font-size:12.5px; color:#334155; margin-top:4px;">${esc(n.message)}</div>
+                  </div>`
+                )
+                .join("")
+        }
+      </div>
+    `);
+    box.querySelector("#nm-close").onclick = closeModal;
+    box.querySelector("#nm-enable-sys")?.addEventListener("click", async () => {
+      try {
+        const perm = await Notification.requestPermission();
+        toast(perm === "granted" ? "✅ Cihaz bildirimleri açıldı!" : "Bildirim izni verilmedi.", perm === "granted" ? "success" : "warning");
+        closeModal();
+        openNotificationsModal();
+      } catch (_) {}
+    });
+    box.querySelector("#nm-read-all")?.addEventListener("click", async () => {
+      try {
+        await apiFetch("/api/v1/notifications/read-all", { method: "POST" });
+        await refreshNotifications();
+        closeModal();
+        toast("Tüm bildirimler okundu işaretlendi.", "info");
+      } catch (_) {}
+    });
+  }
+
+  function openShareListModal() {
+    const list = visibleRecords();
+    if (list.length === 0) {
+      toast("Paylaşılacak listede öğrenci bulunmuyor.", "warning");
+      return;
+    }
+    const filterNames = {
+      ACTIONABLE: "Yükleme Bekleyen / Eksik / Ret",
+      KONTROL: "İdare Kontrolünde",
+      ONAYLANDI: "Onaylananlar",
+      ALL: "Tüm Liste",
+    };
+    const stIcons = { BEKLIYOR: "⏳ Bekliyor", KONTROL: "🔎 Kontrolde", EKSIK: "⚠️ Eksik", ONAYLANDI: "✅ Onaylı", RET: "❌ Ret" };
+    const grouped = new Map();
+    for (const r of list) {
+      const k = r.business_name || "İşletme";
+      if (!grouped.has(k)) grouped.set(k, []);
+      grouped.get(k).push(r);
+    }
+
+    const lines = [
+      `📋 *${user.school?.name || "DEKONT TAKİP"} — DEKONT LİSTESİ*`,
+      `👤 ${user.full_name}`,
+      `📂 ${filterNames[state.statusFilter] || state.statusFilter}${state.month !== "ALL" ? ` (${state.month})` : ""} — *${list.length} öğrenci*`,
+      `────────────────────`,
+    ];
+    let idx = 1;
+    for (const [biz, items] of grouped.entries()) {
+      lines.push(`\n🏢 *${biz}*`);
+      for (const r of items) {
+        const notePart = r.admin_note ? ` — Not: ${r.admin_note}` : "";
+        lines.push(`  ${idx++}. ${r.student_name} (${r.month}) | ${formatTL(r.expected_amount)} | ${stIcons[r.status] || r.status}${notePart}`);
+      }
+    }
+    const shareLink = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school?.code || "")}`;
+    lines.push(`\n────────────────────`);
+    lines.push(`📲 Dekont Yükleme Linki:\n${shareLink}`);
+    const fullText = lines.join("\n");
+
+    const box = openModal(`
+      <div class="card-header">
+        <div class="card-title">📤 Listeyi WhatsApp'ta Paylaş (${list.length} öğrenci)</div>
+        <button class="btn btn-ghost btn-sm" id="sl-close">✕</button>
+      </div>
+      <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Aşağıdaki liste WhatsApp gruplarına uygun tablo formatında hazırlandı. İsterseniz metni düzenleyip doğrudan paylaşabilirsiniz.</p>
+      <textarea id="sl-textarea" class="textarea" rows="13" style="font-family:monospace; font-size:12px;">${esc(fullText)}</textarea>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline" id="sl-copy">📋 Metni Kopyala</button>
+        <button type="button" class="btn btn-whatsapp" id="sl-wa">💬 WhatsApp'ta Paylaş</button>
+      </div>
+    `, { wide: true });
+
+    box.querySelector("#sl-close").onclick = closeModal;
+    box.querySelector("#sl-copy").onclick = async () => {
+      const txt = box.querySelector("#sl-textarea").value;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast("Liste panoya kopyalandı! WhatsApp grubuna yapıştırabilirsiniz.", "success");
+      } catch (_) {
+        box.querySelector("#sl-textarea").select();
+        document.execCommand("copy");
+        toast("Liste kopyalandı!", "success");
+      }
+    };
+    box.querySelector("#sl-wa").onclick = async () => {
+      const txt = box.querySelector("#sl-textarea").value;
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: "Dekont Listesi", text: txt });
+          return;
+        } catch (_) {}
+      }
+      window.open(`https://wa.me/?text=${encodeURIComponent(txt)}`, "_blank", "noopener");
+    };
+  }
 
   if (state.sharedFiles.length === 0) {
     const shared = await consumeSharedFilesFromCache();
@@ -119,8 +277,15 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                     (f) => `
                   <div class="card" style="padding:12px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
-                      <strong>📄 ${esc(f.original_name)}</strong>
-                      <span style="font-size:12px; color:var(--text-muted);">${formatBytes(f.file_size)} • ${esc(formatDate(f.created_at))}</span>
+                      <div>
+                        <strong>📄 ${esc(f.original_name)}</strong>
+                        <span style="font-size:12px; color:var(--text-muted); margin-left:6px;">${formatBytes(f.file_size)} • ${esc(formatDate(f.created_at))}</span>
+                      </div>
+                      ${
+                        f.file_status === "ACTIVE" && rec.status !== "ONAYLANDI"
+                          ? `<button type="button" class="btn btn-danger btn-sm" data-del-file="${f.id}">🗑️ Yanlış Yükledim (Sil)</button>`
+                          : `<span class="badge badge-${f.file_status === "APPROVED" ? "ONAYLANDI" : "EKSIK"}">${f.file_status === "APPROVED" ? "Onaylandı (Kilitli)" : f.file_status}</span>`
+                      }
                     </div>
                     <div class="portal-file-slot" data-file-id="${f.id}" data-is-pdf="${f.is_pdf ? "1" : "0"}" style="min-height:240px; display:flex; align-items:center; justify-content:center; background:#f1f5f9; border-radius:8px; overflow:hidden;">
                       Önizleme yükleniyor...
@@ -137,6 +302,25 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
         </div>
       `;
       box.querySelector("#close-prev").onclick = closeModal;
+
+      box.querySelectorAll("[data-del-file]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!confirm("Bu yanlış yüklenen dekontu silmek istediğinize emin misiniz? (Drive'dan da kaldırılır.)")) return;
+          btn.disabled = true;
+          btn.textContent = "Siliniyor...";
+          try {
+            await apiFetch(`/api/v1/files/${btn.dataset.delFile}`, { method: "DELETE" });
+            invalidateRecordCache(rec.id);
+            toast("🗑️ Yanlış yüklenen dekont silindi.", "success");
+            closeModal();
+            await loadData();
+          } catch (err) {
+            toast(err.message, "error");
+            btn.disabled = false;
+            btn.textContent = "🗑️ Yanlış Yükledim (Sil)";
+          }
+        });
+      });
 
       box.querySelectorAll(".portal-file-slot").forEach(async (slot) => {
         try {
@@ -189,8 +373,12 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               <div style="font-size:12px; color:#94a3b8;">${esc(user.full_name)} • ${esc(ROLE_LABELS[user.role] || user.role)}</div>
             </div>
           </div>
-          <div style="display:flex; gap:8px;">
-            <button class="btn btn-outline btn-sm" id="portal-refresh" style="background:rgba(255,255,255,0.1); color:#fff; border-color:rgba(255,255,255,0.2);">🔄 Yenile</button>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="btn btn-outline btn-sm" id="portal-notifs" style="position:relative; background:rgba(255,255,255,0.1); color:#fff; border-color:rgba(255,255,255,0.2);">
+              🔔 Bildirimler
+              <span id="portal-notif-badge" style="display:${state.unreadCount > 0 ? "inline-flex" : "none"}; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:#ef4444; color:#fff; font-size:11px; font-weight:800; margin-left:4px;">${state.unreadCount}</span>
+            </button>
+            <button class="btn btn-outline btn-sm" id="portal-refresh" style="background:rgba(255,255,255,0.1); color:#fff; border-color:rgba(255,255,255,0.2);">🔄</button>
             <button class="btn btn-danger btn-sm" id="portal-logout">Çıkış</button>
           </div>
         </header>
@@ -238,10 +426,11 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           </div>
 
           <div class="card" style="padding:14px; margin-bottom:16px;">
-            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:10px;">
+            <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:10px; align-items:center;">
               <input class="input" id="portal-search" type="search" placeholder="🔍 Öğrenci veya işletme ara..." value="${esc(state.q)}" />
               <select class="select" id="portal-month">${monthOpts}</select>
               ${user.role !== "ISLETME" ? `<select class="select" id="portal-biz">${bizOpts}</select>` : ""}
+              <button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi WhatsApp'ta Paylaş</button>
             </div>
           </div>
 
@@ -307,7 +496,9 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       </div>
     `;
 
-    container.querySelector("#portal-refresh")?.addEventListener("click", loadData);
+    container.querySelector("#portal-notifs")?.addEventListener("click", openNotificationsModal);
+    container.querySelector("#portal-share-list")?.addEventListener("click", openShareListModal);
+    container.querySelector("#portal-refresh")?.addEventListener("click", () => { loadData(); refreshNotifications(); });
     container.querySelector("#portal-logout")?.addEventListener("click", onLogout);
     container.querySelector("#clear-shared")?.addEventListener("click", () => {
       state.sharedFiles = [];
@@ -359,5 +550,5 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     });
   }
 
-  await loadData();
+  await Promise.all([loadData(), refreshNotifications()]);
 }

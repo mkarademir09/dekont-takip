@@ -324,7 +324,176 @@ async function moveDriveFile(env, school, driveFileId, targetFolderId, newName =
   }
 }
 
-// ============ AUTH & SEED ============
+// ============ AUTH, AUTO-MIGRATION & SEED ============
+let _schemaChecked = false;
+async function ensureSchemaUpgrades(env) {
+  if (_schemaChecked) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+        target_user_id INTEGER,
+        target_role TEXT NOT NULL DEFAULT 'ALL',
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'info',
+        record_id INTEGER,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_notif_school_user ON notifications(school_id, target_user_id, created_at)").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN drive_sheet_file_id TEXT NOT NULL DEFAULT ''").run();
+  } catch {}
+  _schemaChecked = true;
+}
+
+async function createNotificationsForRecord(env, schoolId, rec, title, message, kind = "info") {
+  try {
+    const users = (await env.DB.prepare(
+      "SELECT id, role, related_name FROM users WHERE school_id=? AND is_active=1 AND role IN ('OGRETMEN','ISLETME')"
+    ).bind(schoolId).all()).results || [];
+    const stmts = [];
+    const tNorm = String(rec.teacher_name || "").trim().toLowerCase();
+    const bNorm = String(rec.business_name || "").trim().toLowerCase();
+    for (const u of users) {
+      const rNorm = String(u.related_name || "").trim().toLowerCase();
+      if ((u.role === "OGRETMEN" && tNorm && rNorm === tNorm) || (u.role === "ISLETME" && bNorm && rNorm === bNorm)) {
+        stmts.push(
+          env.DB.prepare("INSERT INTO notifications (school_id, target_user_id, target_role, title, message, kind, record_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(schoolId, u.id, u.role, title, message, kind, rec.id)
+        );
+      }
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+  } catch {}
+}
+
+async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info") {
+  const roleFilter = targetRole && targetRole !== "ALL" ? "AND role=?" : "AND role IN ('OGRETMEN','ISLETME')";
+  const binds = targetRole && targetRole !== "ALL" ? [schoolId, targetRole] : [schoolId];
+  const users = (await env.DB.prepare(`SELECT id, role FROM users WHERE school_id=? AND is_active=1 ${roleFilter}`).bind(...binds).all()).results || [];
+  const stmts = users.map((u) =>
+    env.DB.prepare("INSERT INTO notifications (school_id, target_user_id, target_role, title, message, kind) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(schoolId, u.id, u.role, title, message, kind)
+  );
+  for (let i = 0; i < stmts.length; i += 40) {
+    await env.DB.batch(stmts.slice(i, i + 40));
+  }
+  return users.length;
+}
+
+async function deleteDriveFile(env, school, driveFileId) {
+  if (!driveFileId || !school.drive_connected) return;
+  try {
+    const token = await getValidDriveToken(env, school);
+    await fetch(`${DRIVE_API}/files/${driveFileId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {}
+}
+
+async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
+  if (!school.drive_connected) {
+    throw new Error("Google Drive bağlı değil. Önce Yönetim → Google Drive sekmesinden bağlayın.");
+  }
+  const folders = await ensureSchoolFolders(env, school);
+  const token = await getValidDriveToken(env, school);
+
+  let sql = "SELECT * FROM receipt_records WHERE school_id=?";
+  const binds = [school.id];
+  if (monthFilter && monthFilter !== "ALL") {
+    sql += " AND month=?";
+    binds.push(monthFilter);
+  }
+  sql += " ORDER BY business_name ASC, student_name ASC";
+  const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+  const filesRes = (await env.DB.prepare("SELECT record_id, file_status FROM receipt_files WHERE school_id=?").bind(school.id).all()).results || [];
+  const cntMap = new Map();
+  for (const f of filesRes) {
+    if (f.file_status !== "REJECTED") cntMap.set(f.record_id, (cntMap.get(f.record_id) || 0) + 1);
+  }
+
+  const stLabels = { BEKLIYOR: "Bekliyor", KONTROL: "Kontrol Ediliyor", EKSIK: "Eksik", ONAYLANDI: "Onaylandı", RET: "Ret Edildi" };
+  const csvRows = [["İŞLETME ADI", "Öğrenci ADI", "AY", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı", "Son İşlem Yapan", "İD"]];
+  for (const r of recs) {
+    csvRows.push([
+      r.business_name,
+      r.student_name,
+      r.month,
+      Number(r.expected_amount || 0).toFixed(2).replace(".", ","),
+      r.teacher_name,
+      stLabels[r.status] || r.status,
+      r.admin_note || "",
+      String(cntMap.get(r.id) || 0),
+      r.reviewed_by || "",
+      r.external_id || "",
+    ]);
+  }
+  const csvContent = "\uFEFF" + csvRows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
+  const csvBytes = enc.encode(csvContent);
+
+  const sheetTitle = `Dekont Sonuç Tablosu - ${school.code}`;
+  let sheetId = school.drive_sheet_file_id || "";
+
+  // Try updating existing Google Sheet in-place so link never changes
+  if (sheetId) {
+    const updR = await fetch(`${DRIVE_UPLOAD}/files/${sheetId}?uploadType=media&fields=id,webViewLink`, {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "text/csv; charset=UTF-8",
+      },
+      body: csvBytes,
+    });
+    if (updR.ok) {
+      const d = await updR.json();
+      return {
+        file_id: d.id,
+        url: d.webViewLink || `https://docs.google.com/spreadsheets/d/${d.id}/edit`,
+        row_count: recs.length,
+      };
+    }
+    // If deleted in Drive by user, recreate fresh below
+    sheetId = "";
+  }
+
+  // Create new Google Sheet inside school's Dekont Takip Pro root folder (right next to the 4 folders!)
+  const boundary = "===dekont_sheet_boundary===";
+  const meta = JSON.stringify({
+    name: sheetTitle,
+    mimeType: "application/vnd.google-apps.spreadsheet",
+    parents: [folders.root],
+  });
+  const part1 = enc.encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${boundary}\r\nContent-Type: text/csv; charset=UTF-8\r\n\r\n`);
+  const part3 = enc.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(part1.length + csvBytes.length + part3.length);
+  body.set(part1, 0);
+  body.set(csvBytes, part1.length);
+  body.set(part3, part1.length + csvBytes.length);
+
+  const createR = await fetch(`${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,webViewLink`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    },
+    body,
+  });
+  if (!createR.ok) throw new Error(`Drive sonuç tablosu oluşturulamadı (${createR.status}): ${await createR.text()}`);
+  const created = await createR.json();
+  await env.DB.prepare("UPDATE schools SET drive_sheet_file_id=? WHERE id=?").bind(created.id, school.id).run();
+  return {
+    file_id: created.id,
+    url: created.webViewLink || `https://docs.google.com/spreadsheets/d/${created.id}/edit`,
+    row_count: recs.length,
+  };
+}
+
 async function ensureDemoSeed(env) {
   const existing = await env.DB.prepare("SELECT COUNT(*) as c FROM schools").first();
   if (existing && existing.c > 0) return;
@@ -432,6 +601,7 @@ export default {
         return env.ASSETS.fetch(request);
       }
 
+      await ensureSchemaUpgrades(env);
       await ensureDemoSeed(env);
 
       // ----- PUBLIC AUTH -----
@@ -557,6 +727,7 @@ export default {
           email: school.drive_email || "",
           local_files_count: 0,
           drive_files_count: Number(cnt?.c || 0),
+          sheet_url: school.drive_sheet_file_id ? `https://docs.google.com/spreadsheets/d/${school.drive_sheet_file_id}/edit` : "",
           folders: {
             root: { id: school.drive_root_folder_id, url: fUrl(school.drive_root_folder_id) },
             pending: { id: school.drive_pending_folder_id, url: fUrl(school.drive_pending_folder_id) },
@@ -597,6 +768,42 @@ export default {
         await env.DB.prepare("UPDATE schools SET drive_connected=0, drive_access_token='', drive_refresh_token='', drive_token_expiry=NULL WHERE id=?")
           .bind(school.id).run();
         return jsonResp({ status: "ok", message: "Google Drive bağlantısı kesildi." }, 200, request, env);
+      }
+
+      if (path === "/api/v1/drive/sync-excel" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        let monthFilter = "ALL";
+        try { const b = await request.json(); if (b?.month) monthFilter = b.month; } catch {}
+        const res = await syncSummarySheetToDrive(env, school, monthFilter);
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'SYNC_SHEET', ?)")
+          .bind(school.id, user.full_name, user.role, `Drive sonuç tablosu güncellendi (${res.row_count} kayıt).`).run();
+        return jsonResp({ status: "ok", ...res }, 200, request, env);
+      }
+
+      // ----- NOTIFICATIONS -----
+      if (path === "/api/v1/notifications" && method === "GET") {
+        const rows = (await env.DB.prepare(
+          "SELECT * FROM notifications WHERE school_id=? AND (target_user_id=? OR target_user_id IS NULL) ORDER BY created_at DESC LIMIT 40"
+        ).bind(school.id, user.id).all()).results || [];
+        const unread = rows.filter((r) => !r.is_read).length;
+        return jsonResp({ notifications: rows, unread_count: unread }, 200, request, env);
+      }
+
+      if (path === "/api/v1/notifications/read-all" && method === "POST") {
+        await env.DB.prepare("UPDATE notifications SET is_read=1 WHERE school_id=? AND target_user_id=?").bind(school.id, user.id).run();
+        return jsonResp({ status: "ok" }, 200, request, env);
+      }
+
+      if (path === "/api/v1/notifications/broadcast" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const title = String(b.title || "Okul İdaresi Duyurusu").trim();
+        const message = String(b.message || "").trim();
+        if (!message) return jsonResp({ detail: "Duyuru mesajı boş olamaz." }, 400, request, env);
+        const count = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info");
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BROADCAST', ?)")
+          .bind(school.id, user.full_name, user.role, `${count} kullanıcıya duyuru gönderildi: ${title}`).run();
+        return jsonResp({ status: "ok", sent_count: count }, 200, request, env);
       }
 
       // ----- RECORDS ROUTES -----
@@ -816,6 +1023,52 @@ export default {
         });
       }
 
+      // ----- DELETE UNREVIEWED FILE (Self-delete by Teacher/Business before Admin review, or Admin anytime) -----
+      const deleteFileMatch = path.match(/^\/api\/v1\/files\/(\d+)$/);
+      if (deleteFileMatch && method === "DELETE") {
+        const fid = Number(deleteFileMatch[1]);
+        const rf = await env.DB.prepare("SELECT * FROM receipt_files WHERE id=? AND school_id=?").bind(fid, school.id).first();
+        if (!rf) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(rf.record_id, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+
+        if (!isAdmin) {
+          if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          if (rf.file_status !== "ACTIVE" || rec.status === "ONAYLANDI") {
+            return jsonResp({ detail: "İdare tarafından onaylanmış veya işlem görmüş dekont silinemez." }, 403, request, env);
+          }
+        }
+
+        if (rf.drive_file_id) {
+          await deleteDriveFile(env, school, rf.drive_file_id);
+        }
+        await env.DB.prepare("DELETE FROM receipt_files WHERE id=?").bind(fid).run();
+
+        // Recalculate record status cleanly based on remaining files
+        const rem = (await env.DB.prepare("SELECT file_status FROM receipt_files WHERE record_id=?").bind(rec.id).all()).results || [];
+        let nextSt = "BEKLIYOR";
+        if (rem.some((x) => x.file_status === "ACTIVE")) nextSt = "KONTROL";
+        else if (rem.some((x) => x.file_status === "MISSING")) nextSt = "EKSIK";
+        else if (rem.some((x) => x.file_status === "APPROVED")) nextSt = "ONAYLANDI";
+        else if (rem.some((x) => x.file_status === "REJECTED")) nextSt = "RET";
+
+        await env.DB.prepare("UPDATE receipt_records SET status=?, updated_at=datetime('now') WHERE id=?").bind(nextSt, rec.id).run();
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'DELETE_FILE', ?)")
+          .bind(school.id, rec.id, user.full_name, user.role, `Yanlış yüklenen belge silindi: ${rf.original_name}`).run();
+
+        const updatedRec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(rec.id).first();
+        const updatedFiles = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(rec.id).all()).results || [];
+        return jsonResp({
+          status: "ok",
+          message: "Dekont silindi.",
+          counts: await computeCounts(env, user),
+          record: (await attachSummaries(env, [updatedRec]))[0],
+          active_files: updatedFiles.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
+          rejected_files: updatedFiles.filter((f) => f.file_status === "REJECTED").map(serializeFile),
+        }, 200, request, env);
+      }
+
       // ----- ADMIN REVIEW ACTIONS -----
       const reviewMatch = path.match(/^\/api\/v1\/files\/review\/(\d+)$/);
       if (reviewMatch && method === "POST") {
@@ -894,6 +1147,15 @@ export default {
         await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, ?, ?)")
           .bind(school.id, recId, user.full_name, user.role, action.toUpperCase(), message).run();
 
+        // Automatically notify the student's Coordinator Teacher & Business!
+        if (action === "approve_all") {
+          await createNotificationsForRecord(env, school.id, rec, "✅ Dekont Onaylandı", `${rec.student_name} (${rec.month}) dekontu idare tarafından onaylandı.`, "success");
+        } else if (action === "mark_missing") {
+          await createNotificationsForRecord(env, school.id, rec, "⚠️ Eksik Dekont Bildirimi", `${rec.student_name} (${rec.month}): ${newNote}`, "warning");
+        } else if (action === "reject_file") {
+          await createNotificationsForRecord(env, school.id, rec, "❌ Dekont Ret Edildi", `${rec.student_name} (${rec.month}): ${newNote}`, "danger");
+        }
+
         const updatedRec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
         const updatedFiles = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
         return jsonResp({
@@ -941,6 +1203,7 @@ export default {
               }
               await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by=?, reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?")
                 .bind(`Otomatik Kontrol (${user.full_name})`, rec.id).run();
+              await createNotificationsForRecord(env, school.id, rec, "🤖 Dekont Otomatik Onaylandı", `${rec.student_name} (${rec.month}) dekontu 4/4 kontrolden geçerek onaylandı.`, "success");
               approvedNow = true;
               approvedCount++;
             }
@@ -1013,7 +1276,14 @@ export default {
           school.id
         ).run();
         const updated = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();
-        return jsonResp({ status: "ok", school: serializeSchool(updated) }, 200, request, env);
+        // When admin closes submissions (KAPALI), automatically refresh the Google Sheet in Drive!
+        let sheetSynced = null;
+        if (b.submission_open === false && updated.drive_connected) {
+          try {
+            sheetSynced = await syncSummarySheetToDrive(env, updated, "ALL");
+          } catch {}
+        }
+        return jsonResp({ status: "ok", school: serializeSchool(updated), sheet_synced: sheetSynced }, 200, request, env);
       }
 
       if (path === "/api/v1/admin/users" && method === "GET") {
@@ -1137,7 +1407,19 @@ export default {
           }
         }
 
-        return jsonResp({ status: "ok", created_records: createdRecords, updated_records: updatedRecords, created_users: createdUsers }, 200, request, env);
+        let notifiedCount = 0;
+        if (b.notify_all && (createdRecords > 0 || updatedRecords > 0)) {
+          notifiedCount = await broadcastSchoolNotification(
+            env,
+            school.id,
+            "ALL",
+            "📢 Yeni Dekont Listesi Yayınlandı",
+            `${school.name} için dekont listesi güncellendi (${createdRecords} yeni kayıt). Lütfen öğrencilerinizi kontrol edip dekontları yükleyiniz.`,
+            "info"
+          );
+        }
+
+        return jsonResp({ status: "ok", created_records: createdRecords, updated_records: updatedRecords, created_users: createdUsers, notified_count: notifiedCount }, 200, request, env);
       }
 
       if (path === "/api/v1/admin/schools" && method === "GET") {

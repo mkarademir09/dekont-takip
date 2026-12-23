@@ -144,6 +144,7 @@ export async function renderManagement(container, { user, months, initialTab = "
                   <a href="${esc(f.approved?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">✅ 2 - Onaylananlar (Onaylı Arşiv) ↗</a>
                   <a href="${esc(f.missing?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">⚠️ 3 - Eksikler (Tamamlayıcı Bekleyenler) ↗</a>
                   <a href="${esc(f.rejected?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🗑️ 4 - Ret Edilenler (İptal Arşivi) ↗</a>
+                  ${ds.sheet_url ? `<a href="${esc(ds.sheet_url)}" target="_blank" rel="noopener" class="btn btn-success" style="justify-content:flex-start;">📊 Dekont Sonuç Tablosu (Google E-Tablo) ↗</a>` : ""}
                 </div>
               `
               : `<div class="empty-state" style="padding:30px 10px;">
@@ -223,21 +224,42 @@ export async function renderManagement(container, { user, months, initialTab = "
                 <input type="checkbox" name="overwrite_status" />
                 <span>Mevcut öğrencilerin onay/ret durumlarını Excel'deki durumla değiştir</span>
               </label>
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="notify_all" checked />
+                <span>📢 Yükleme bitince tüm öğretmen ve işletmelere "Yeni Liste Yayınlandı" bildirimi gönder</span>
+              </label>
             </div>
             <button type="submit" class="btn btn-primary">📥 Excel Dosyasını İçeri Aktar</button>
           </form>
           <div id="import-result" style="margin-top:12px;"></div>
+
+          <hr style="margin:18px 0; border:none; border-top:1px solid var(--border);" />
+          <div class="card-header" style="margin-bottom:10px;"><div class="card-title">📢 Öğretmen ve İşletmelere Duyuru / Bildirim Gönder</div></div>
+          <form id="broadcast-form">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+              <input class="input" name="title" placeholder="Başlık (Örn: Aralık Dekontları Başladı)" required />
+              <select class="select" name="target_role">
+                <option value="ALL">Tüm Öğretmen ve İşletmeler</option>
+                <option value="OGRETMEN">Sadece Öğretmenler</option>
+                <option value="ISLETME">Sadece İşletmeler</option>
+              </select>
+            </div>
+            <textarea class="textarea" name="message" rows="2" placeholder="Duyuru mesajınızı yazın..." required></textarea>
+            <button type="submit" class="btn btn-primary btn-sm" style="margin-top:8px;">📢 Bildirimi Gönder</button>
+          </form>
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">📤 Raporlar & Onaylı Dekont Arşivi</div></div>
+          <div class="card-header"><div class="card-title">📤 Raporlar, Drive Sonuç Tablosu & Arşiv</div></div>
           <div class="form-group">
             <label class="form-label">Dönem / Ay Filtresi</label>
             <select id="export-month" class="select">${monthOpts}</select>
           </div>
           <div style="display:flex; flex-direction:column; gap:10px;">
-            <button type="button" class="btn btn-success" id="btn-export-excel">📊 Renkli Excel Raporu İndir (.xlsx)</button>
-            <button type="button" class="btn btn-primary" id="btn-export-zip">🗜️ Onaylı Dekontları ZIP İndir</button>
+            <button type="button" class="btn btn-primary" id="btn-sync-drive-sheet">☁️ Sonuç Tablosunu Drive'a Kaydet / Güncelle (Google E-Tablo)</button>
+            <div id="drive-sheet-link-box"></div>
+            <button type="button" class="btn btn-success" id="btn-export-excel">📊 Excel / CSV Raporu Bilgisayara İndir</button>
+            ${!isCloudMode() ? `<button type="button" class="btn btn-outline" id="btn-export-zip">🗜️ Onaylı Dekontları ZIP İndir</button>` : ""}
           </div>
           <hr style="margin:18px 0; border:none; border-top:1px solid var(--border);" />
           <div class="card-header" style="margin-bottom:10px;"><div class="card-title">➕ Tekil Öğrenci Kaydı Ekle</div></div>
@@ -272,6 +294,7 @@ export async function renderManagement(container, { user, months, initialTab = "
               records: parsed.records,
               users: form.import_users.checked ? parsed.users : [],
               overwrite_status: form.overwrite_status.checked,
+              notify_all: form.notify_all ? form.notify_all.checked : false,
             }),
           });
         } else {
@@ -283,7 +306,7 @@ export async function renderManagement(container, { user, months, initialTab = "
         }
         body.querySelector("#import-result").innerHTML = `
           <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:13px;">
-            ✅ Aktarım tamamlandı! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>.
+            ✅ Aktarım tamamlandı! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>${res.notified_count ? `, Bildirilen kişi: <strong>${res.notified_count}</strong>` : ""}.
           </div>
         `;
         toast("Excel başarıyla içeri aktarıldı!", "success");
@@ -325,7 +348,53 @@ export async function renderManagement(container, { user, months, initialTab = "
       }
     });
 
-    body.querySelector("#btn-export-zip").addEventListener("click", async () => {
+    body.querySelector("#btn-sync-drive-sheet")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const m = body.querySelector("#export-month").value;
+      btn.disabled = true;
+      btn.textContent = "☁️ Drive'daki Sonuç Tablosu güncelleniyor...";
+      try {
+        const res = await apiFetch("/api/v1/drive/sync-excel", {
+          method: "POST",
+          body: JSON.stringify({ month: m }),
+        });
+        toast(`✅ ${res.row_count} satırlık Sonuç Tablosu Drive'da güncellendi!`, "success");
+        const linkBox = body.querySelector("#drive-sheet-link-box");
+        if (linkBox && res.url) {
+          linkBox.innerHTML = `<a href="${esc(res.url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="width:100%;">📊 Sonuç Tablosunu Google E-Tablolarda Aç ↗</a>`;
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "☁️ Sonuç Tablosunu Drive'a Kaydet / Güncelle (Google E-Tablo)";
+      }
+    });
+
+    body.querySelector("#broadcast-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const btn = f.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      try {
+        const res = await apiFetch("/api/v1/notifications/broadcast", {
+          method: "POST",
+          body: JSON.stringify({
+            title: f.title.value,
+            message: f.message.value,
+            target_role: f.target_role.value,
+          }),
+        });
+        toast(`📢 Duyuru ${res.sent_count} kullanıcıya gönderildi!`, "success");
+        f.reset();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    body.querySelector("#btn-export-zip")?.addEventListener("click", async () => {
       const m = body.querySelector("#export-month").value;
       try {
         await downloadFileWithAuth(`/api/v1/admin/export-zip?month=${encodeURIComponent(m)}&only_approved=true`, "Onayli_Dekontlar.zip");

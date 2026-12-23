@@ -89,6 +89,7 @@ function showLogin() {
 }
 
 function logout() {
+  if (!confirm("Oturumu kapatıp çıkış yapmak istediğinize emin misiniz?")) return;
   setToken("");
   clearCaches();
   currentUser = null;
@@ -397,7 +398,11 @@ function renderAdminShell() {
         body: JSON.stringify({ submission_open: nextVal }),
       });
       currentUser.school = res.school;
-      toast(nextVal ? "🟢 Dekont yükleme AÇILDI" : "🔴 Dekont yükleme KAPATILDI", nextVal ? "success" : "warning");
+      if (!nextVal && res.sheet_synced?.url) {
+        toast("🔴 Yükleme KAPATILDI ve Drive Sonuç Tablosu otomatik güncellendi!", "warning");
+      } else {
+        toast(nextVal ? "🟢 Dekont yükleme AÇILDI" : "🔴 Dekont yükleme KAPATILDI", nextVal ? "success" : "warning");
+      }
       renderAdminShell();
     } catch (err) {
       toast(err.message, "error");

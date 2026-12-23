@@ -555,6 +555,7 @@ export function createReviewController({
                     : ""
                 }
                 <button type="button" class="btn btn-outline btn-sm" id="btn-open-external" title="Dosyayı yeni sekmede aç">↗️ Aç</button>
+                <button type="button" class="btn btn-outline btn-sm" id="btn-delete-current" style="color:var(--danger); border-color:#fecaca;" title="Yanlış yüklenen bu dosyayı kalıcı olarak sil">✕ Sil</button>
               </div>
             </div>${verifyStripHtml}`
           : ""
@@ -644,6 +645,24 @@ export function createReviewController({
         window.open(u, "_blank");
       } catch (err) {
         toast(err.message, "error");
+      }
+    });
+    pane.querySelector("#btn-delete-current")?.addEventListener("click", async () => {
+      if (!curFile || state.busy) return;
+      if (!confirm(`'${curFile.original_name}' dosyasını kalıcı olarak (Drive'dan da) silmek istediğinize emin misiniz?`)) return;
+      state.busy = true;
+      renderViewerPane();
+      try {
+        const res = await apiFetch(`/api/v1/files/${curFile.id}`, { method: "DELETE" });
+        invalidateRecordCache(rec.id);
+        toast("🗑️ Dosya kalıcı olarak silindi.", "success");
+        if (res.counts) onCountsUpdated(res.counts);
+        state.busy = false;
+        onFiltersChanged({ month: state.selectedMonth });
+      } catch (err) {
+        state.busy = false;
+        toast(err.message, "error");
+        renderViewerPane();
       }
     });
 
