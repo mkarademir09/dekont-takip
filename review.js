@@ -6,6 +6,7 @@ import {
   prefetchRecord,
 } from "./api.js";
 import { verifyPdfFileInBrowser } from "./pdf_verify_browser.js";
+import { renderPdfIntoContainer } from "./pdf_canvas_viewer.js";
 import {
   buildWhatsAppUrl,
   closeModal,
@@ -134,7 +135,7 @@ export function createReviewController({
       if (!latestFiles[state.fileIndex] || latestFiles[state.fileIndex].id !== file.id) return;
 
       if (file.is_pdf) {
-        stage.innerHTML = `<iframe class="pdf-frame" src="${blobUrl}#view=FitH" title="${esc(file.original_name)}"></iframe>`;
+        await renderPdfIntoContainer(stage, blobUrl, { fileName: file.original_name || "dekont.pdf" });
       } else {
         stage.innerHTML = `
           <div class="img-toolbar">

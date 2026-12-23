@@ -1,5 +1,6 @@
 import { apiFetch, fetchAuthorizedBlobUrl, getRecordDetailCached, invalidateRecordCache } from "./api.js";
 import { verifyPdfFileInBrowser } from "./pdf_verify_browser.js";
+import { renderPdfIntoContainer } from "./pdf_canvas_viewer.js";
 import {
   closeModal,
   consumeSharedFilesFromCache,
@@ -141,7 +142,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
         try {
           const url = await fetchAuthorizedBlobUrl(`/api/v1/files/${slot.dataset.fileId}/content`);
           if (slot.dataset.isPdf === "1") {
-            slot.innerHTML = `<iframe src="${url}" style="width:100%; height:420px; border:none;"></iframe>`;
+            await renderPdfIntoContainer(slot, url, { fileName: `dekont_${slot.dataset.fileId}.pdf`, compact: true });
           } else {
             slot.innerHTML = `<img src="${url}" style="max-width:100%; max-height:460px; object-fit:contain;" />`;
           }
