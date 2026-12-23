@@ -192,11 +192,32 @@ export async function parseXlsxInBrowser(file, { importUsers = true } = {}) {
 
   const users = [];
   if (importUsers) {
-    const setSheet = sheets.find((s) => norm(s.name).includes("ayar") || norm(s.name).includes("kullanici"));
+    let setSheet = sheets.find((s) => norm(s.name).includes("ayar") || norm(s.name).includes("kullanici"));
+    let sRows = null;
+    let start = 3;
+
     if (setSheet) {
       const sXml = await readText(setSheet.target);
-      const sRows = parseSheetXml(sXml, sharedStrings);
-      let start = 3;
+      sRows = parseSheetXml(sXml, sharedStrings);
+    } else {
+      // Fallback: inspect other sheets (e.g. 'Sayfa2') by header content
+      for (const sh of sheets) {
+        if (sh === listSheet) continue;
+        const xml = await readText(sh.target);
+        const rows = parseSheetXml(xml, sharedStrings);
+        const foundHeader = rows.slice(0, 10).some((r) => {
+          const joined = (r || []).slice(0, 5).map(norm).join(" ");
+          return joined.includes("kullanici") && (joined.includes("sifre") || joined.includes("yetki"));
+        });
+        if (foundHeader) {
+          setSheet = sh;
+          sRows = rows;
+          break;
+        }
+      }
+    }
+
+    if (sRows) {
       for (let i = 0; i < Math.min(10, sRows.length); i++) {
         const joined = (sRows[i] || []).slice(0, 5).map(norm).join(" ");
         if (joined.includes("kullanici") && (joined.includes("sifre") || joined.includes("yetki"))) {

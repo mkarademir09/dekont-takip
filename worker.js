@@ -381,10 +381,9 @@ async function computeCounts(env, user, month = null) {
 
 async function attachSummaries(env, records) {
   if (!records.length) return [];
-  const ids = records.map((r) => r.id);
   const filesRes = await env.DB.prepare(
-    `SELECT record_id, file_status, amount_match, verification_json FROM receipt_files WHERE school_id=? AND record_id IN (${ids.map(() => "?").join(",")})`
-  ).bind(records[0].school_id, ...ids).all();
+    "SELECT record_id, file_status, amount_match, verification_json FROM receipt_files WHERE school_id=?"
+  ).bind(records[0].school_id).all();
 
   const byRec = new Map();
   for (const f of filesRes.results || []) {
@@ -1082,6 +1081,7 @@ export default {
         const existingRecs = (await env.DB.prepare("SELECT id, business_name, student_name, month FROM receipt_records WHERE school_id=?").bind(school.id).all()).results || [];
         const idxMap = new Map(existingRecs.map((r) => [`${r.business_name.toLowerCase()}|${r.student_name.toLowerCase()}|${r.month.toLowerCase()}`, r.id]));
 
+        const stmts = [];
         for (const r of rows) {
           if (!r.business_name || !r.student_name) continue;
           const m = r.month || school.active_month || "Genel";
@@ -1089,31 +1089,47 @@ export default {
           const exId = idxMap.get(key);
           if (exId) {
             if (b.overwrite_status) {
-              await env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
-                .bind(Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", exId).run();
+              stmts.push(
+                env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
+                  .bind(Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", exId)
+              );
             } else {
-              await env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
-                .bind(Number(r.expected_amount || 0), r.teacher_name || "", exId).run();
+              stmts.push(
+                env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
+                  .bind(Number(r.expected_amount || 0), r.teacher_name || "", exId)
+              );
             }
             updatedRecords++;
           } else {
-            const ins = await env.DB.prepare(
-              "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-            ).bind(school.id, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "").run();
-            idxMap.set(key, ins.meta.last_row_id);
+            stmts.push(
+              env.DB.prepare(
+                "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+              ).bind(school.id, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "")
+            );
+            idxMap.set(key, -1);
             createdRecords++;
           }
+        }
+        // Execute in fast D1 batches of 50 statements
+        for (let i = 0; i < stmts.length; i += 50) {
+          await env.DB.batch(stmts.slice(i, i + 50));
         }
 
         if (usersIn.length) {
           const exU = new Set(((await env.DB.prepare("SELECT LOWER(username) as u FROM users WHERE school_id=?").bind(school.id).all()).results || []).map((x) => x.u));
+          const uStmts = [];
           for (const u of usersIn) {
             if (!u.username || !u.password || exU.has(u.username.toLowerCase())) continue;
             const ph = await hashPassword(String(u.password));
-            await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
-              .bind(school.id, u.username, ph, u.full_name || u.username, u.related_name || u.full_name || u.username, u.role || "OGRETMEN").run();
+            uStmts.push(
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
+                .bind(school.id, u.username, ph, u.full_name || u.username, u.related_name || u.full_name || u.username, u.role || "OGRETMEN")
+            );
             exU.add(u.username.toLowerCase());
             createdUsers++;
+          }
+          for (let i = 0; i < uStmts.length; i += 25) {
+            await env.DB.batch(uStmts.slice(i, i + 25));
           }
         }
 
