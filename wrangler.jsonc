@@ -1,0 +1,21 @@
+{
+  "name": "dekont-takip-api",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-23",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "FRONTEND_URL": "https://mkarademir09.github.io/dekont-takip/"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "dekont-takip-db",
+      "database_id": "631e9a9f-bf3f-4bfe-a730-fee6607fed13"
+    }
+  ]
+}

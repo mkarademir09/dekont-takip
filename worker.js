@@ -1,0 +1,1132 @@
+// Dekont Takip Pro v2.0 — Cloudflare Workers + D1 + Multi-School Google Drive API v3
+// Zero npm dependencies (100% native Web Crypto + Fetch + D1).
+
+const GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo";
+const DRIVE_API = "https://www.googleapis.com/drive/v3";
+const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3";
+const OAUTH_SCOPES = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+function corsHeaders(request, env) {
+  const origin = request.headers.get("Origin") || "*";
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Expose-Headers": "Content-Disposition",
+    "Vary": "Origin",
+  };
+}
+
+function jsonResp(data, status = 200, request = null, env = null) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...(request ? corsHeaders(request, env) : {}),
+    },
+  });
+}
+
+function b64uEncode(bytes) {
+  let str = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i++) str += String.fromCharCode(arr[i]);
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function b64uDecode(str) {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const bin = atob(str.replace(/-/g, "+").replace(/_/g, "/") + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function hexEncode(bytes) {
+  return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPassword(password) {
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const salt = hexEncode(saltBytes);
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt: enc.encode(salt), iterations: 100000, hash: "SHA-256" },
+    key,
+    256
+  );
+  return `pbkdf2_sha256$${salt}$${hexEncode(bits)}`;
+}
+
+async function verifyPassword(password, stored) {
+  try {
+    const [scheme, salt, expected] = stored.split("$");
+    if (scheme !== "pbkdf2_sha256") return false;
+    const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt: enc.encode(salt), iterations: 100000, hash: "SHA-256" },
+      key,
+      256
+    );
+    return hexEncode(bits) === expected;
+  } catch {
+    return false;
+  }
+}
+
+async function signJwt(payload, secret, expSeconds = 60 * 60 * 24 * 7) {
+  const header = b64uEncode(enc.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+  const now = Math.floor(Date.now() / 1000);
+  const body = b64uEncode(enc.encode(JSON.stringify({ ...payload, iat: now, exp: now + expSeconds })));
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(`${header}.${body}`));
+  return `${header}.${body}.${b64uEncode(sig)}`;
+}
+
+async function verifyJwt(token, secret) {
+  const parts = (token || "").split(".");
+  if (parts.length !== 3) throw new Error("Geçersiz oturum");
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const ok = await crypto.subtle.verify("HMAC", key, b64uDecode(parts[2]), enc.encode(`${parts[0]}.${parts[1]}`));
+  if (!ok) throw new Error("Geçersiz imza");
+  const payload = JSON.parse(dec.decode(b64uDecode(parts[1])));
+  if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) throw new Error("Oturum süresi doldu");
+  return payload;
+}
+
+async function aesKey(secret) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(secret));
+  return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptToken(plain, secret) {
+  if (!plain) return "";
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await aesKey(secret);
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, enc.encode(plain));
+  return `${b64uEncode(iv)}.${b64uEncode(ct)}`;
+}
+
+async function decryptToken(cipher, secret) {
+  if (!cipher) return "";
+  try {
+    const [ivB64, ctB64] = cipher.split(".");
+    const k = await aesKey(secret);
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64uDecode(ivB64) }, k, b64uDecode(ctB64));
+    return dec.decode(pt);
+  } catch {
+    return "";
+  }
+}
+
+function getSecret(env) {
+  return env.JWT_SECRET || "dekont-takip-pro-default-change-me";
+}
+
+function serializeSchool(s) {
+  return {
+    id: s.id,
+    code: s.code,
+    name: s.name,
+    city: s.city || "",
+    submission_open: Boolean(s.submission_open),
+    active_month: s.active_month || "",
+    auto_approve_enabled: Boolean(s.auto_approve_enabled),
+    pay_day_start: Number(s.pay_day_start || 1),
+    pay_day_end: Number(s.pay_day_end || 8),
+    drive_connected: Boolean(s.drive_connected),
+    drive_email: s.drive_email || "",
+    whatsapp_template: s.whatsapp_template || "",
+  };
+}
+
+function serializeUser(u, s) {
+  return {
+    id: u.id,
+    username: u.username,
+    full_name: u.full_name,
+    related_name: u.related_name,
+    role: u.role,
+    phone: u.phone || "",
+    school: serializeSchool(s),
+    ads: { enabled: false, show_for_roles: ["OGRETMEN", "ISLETME"] },
+    app_version: "2.1.0-cloud",
+  };
+}
+
+function parseJsonSafe(str) {
+  if (!str) return null;
+  try { return JSON.parse(str); } catch { return null; }
+}
+
+function serializeFile(f) {
+  return {
+    id: f.id,
+    record_id: f.record_id,
+    original_name: f.original_name,
+    mime_type: f.mime_type,
+    is_pdf: (f.mime_type || "").toLowerCase().includes("pdf"),
+    file_size: f.file_size || 0,
+    file_status: f.file_status,
+    reject_reason: f.reject_reason || "",
+    uploaded_by_name: f.uploaded_by_name || "",
+    uploaded_by_role: f.uploaded_by_role || "",
+    detected_amount: f.detected_amount,
+    amount_match: f.amount_match || "UNKNOWN",
+    extracted_summary: f.extracted_summary || "",
+    verification: parseJsonSafe(f.verification_json),
+    storage_backend: f.storage_backend || "gdrive",
+    drive_web_link: f.drive_web_link || "",
+    has_thumb: false,
+    created_at: f.created_at,
+  };
+}
+
+function buildCleanFilename(student, month, amount, business, ext, tag = "") {
+  const clean = (s) => String(s || "").replace(/[\\/:*?"<>|]/g, "").trim();
+  const base = `${clean(student)} - ${clean(month)} - ${Number(amount || 0).toFixed(2)} - ${clean(business).slice(0, 70)}`;
+  return `${tag ? `${base} ${tag}` : base}${ext}`;
+}
+
+function slugUsername(name) {
+  const tr = { ı: "i", İ: "i", ğ: "g", Ğ: "g", ü: "u", Ü: "u", ş: "s", Ş: "s", ö: "o", Ö: "o", ç: "c", Ç: "c" };
+  const s = String(name || "").replace(/[ıİğĞüÜşŞöÖçÇ]/g, (ch) => tr[ch] || ch).toLowerCase();
+  const parts = s.match(/[a-z0-9]+/g) || [];
+  if (!parts.length) return `user${Math.floor(1000 + Math.random() * 8999)}`;
+  return (parts.length === 1 ? parts[0] : `${parts[0]}.${parts[1]}`).slice(0, 28);
+}
+
+// ============ GOOGLE DRIVE API v3 HELPERS ============
+async function getValidDriveToken(env, school) {
+  if (!school.drive_connected || !school.drive_refresh_token) {
+    throw new Error("Bu okulun Google Drive bağlantısı aktif değil. Lütfen Yönetim → Google Drive sekmesinden bağlayın.");
+  }
+  const secret = getSecret(env);
+  if (school.drive_access_token && school.drive_token_expiry) {
+    const expMs = Date.parse(school.drive_token_expiry);
+    if (!isNaN(expMs) && expMs > Date.now() + 90_000) {
+      const cached = await decryptToken(school.drive_access_token, secret);
+      if (cached) return cached;
+    }
+  }
+  const refreshToken = await decryptToken(school.drive_refresh_token, secret);
+  if (!refreshToken) throw new Error("Drive oturumu okunamadı, lütfen Drive'ı yeniden bağlayın.");
+
+  const resp = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID || "",
+      client_secret: env.GOOGLE_CLIENT_SECRET || "",
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  if (!resp.ok) throw new Error(`Google Drive token yenilenemedi (${resp.status})`);
+  const data = await resp.json();
+  const encAccess = await encryptToken(data.access_token, secret);
+  const expIso = new Date(Date.now() + Number(data.expires_in || 3500) * 1000).toISOString();
+  await env.DB.prepare("UPDATE schools SET drive_access_token=?, drive_token_expiry=? WHERE id=?")
+    .bind(encAccess, expIso, school.id)
+    .run();
+  return data.access_token;
+}
+
+async function findOrCreateFolder(token, name, parentId = null) {
+  const safeName = name.replace(/'/g, "\\'");
+  let q = `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false`;
+  if (parentId) q += ` and '${parentId}' in parents`;
+  const listR = await fetch(`${DRIVE_API}/files?${new URLSearchParams({ q, fields: "files(id,name)" })}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (listR.ok) {
+    const listD = await listR.json();
+    if (listD.files?.length) return listD.files[0].id;
+  }
+  const meta = { name, mimeType: "application/vnd.google-apps.folder" };
+  if (parentId) meta.parents = [parentId];
+  const createR = await fetch(`${DRIVE_API}/files?fields=id`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify(meta),
+  });
+  if (!createR.ok) throw new Error(`Drive klasörü oluşturulamadı (${name})`);
+  return (await createR.json()).id;
+}
+
+async function ensureSchoolFolders(env, school) {
+  const token = await getValidDriveToken(env, school);
+  const rootId = school.drive_root_folder_id || (await findOrCreateFolder(token, `Dekont Takip Pro - ${school.code}`));
+  const pendingId = school.drive_pending_folder_id || (await findOrCreateFolder(token, "1 - Kontrol Edilenler", rootId));
+  const approvedId = school.drive_approved_folder_id || (await findOrCreateFolder(token, "2 - Onaylananlar", rootId));
+  const missingId = school.drive_missing_folder_id || (await findOrCreateFolder(token, "3 - Eksikler", rootId));
+  const rejectedId = school.drive_rejected_folder_id || (await findOrCreateFolder(token, "4 - Ret Edilenler", rootId));
+
+  await env.DB.prepare(
+    `UPDATE schools SET drive_root_folder_id=?, drive_pending_folder_id=?, drive_approved_folder_id=?, drive_missing_folder_id=?, drive_rejected_folder_id=? WHERE id=?`
+  ).bind(rootId, pendingId, approvedId, missingId, rejectedId, school.id).run();
+
+  return { root: rootId, pending: pendingId, approved: approvedId, missing: missingId, rejected: rejectedId };
+}
+
+async function uploadToDrive(env, school, folderId, filename, mimeType, arrayBuffer) {
+  const token = await getValidDriveToken(env, school);
+  const boundary = "===dekont_worker_boundary===";
+  const part1 = enc.encode(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: filename, parents: [folderId] })}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`
+  );
+  const part2 = new Uint8Array(arrayBuffer);
+  const part3 = enc.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(part1.length + part2.length + part3.length);
+  body.set(part1, 0);
+  body.set(part2, part1.length);
+  body.set(part3, part1.length + part2.length);
+
+  const resp = await fetch(`${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,webViewLink`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    },
+    body,
+  });
+  if (!resp.ok) throw new Error(`Google Drive yükleme hatası (${resp.status})`);
+  const d = await resp.json();
+  return { id: d.id, link: d.webViewLink || `https://drive.google.com/file/d/${d.id}/view` };
+}
+
+async function moveDriveFile(env, school, driveFileId, targetFolderId, newName = null) {
+  if (!driveFileId || !targetFolderId || !school.drive_connected) return;
+  try {
+    const token = await getValidDriveToken(env, school);
+    const metaR = await fetch(`${DRIVE_API}/files/${driveFileId}?fields=parents`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!metaR.ok) return;
+    const parents = (await metaR.json()).parents || [];
+    const removeParents = parents.filter((p) => p !== targetFolderId).join(",");
+    const params = new URLSearchParams({ fields: "id" });
+    if (!parents.includes(targetFolderId)) params.set("addParents", targetFolderId);
+    if (removeParents) params.set("removeParents", removeParents);
+
+    await fetch(`${DRIVE_API}/files/${driveFileId}?${params.toString()}`, {
+      method: "PATCH",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(newName ? { name: newName } : {}),
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+// ============ AUTH & SEED ============
+async function ensureDemoSeed(env) {
+  const existing = await env.DB.prepare("SELECT COUNT(*) as c FROM schools").first();
+  if (existing && existing.c > 0) return;
+
+  const sRes = await env.DB.prepare(
+    "INSERT INTO schools (code, name, city, submission_open, active_month) VALUES ('ORNEK-MESEM', 'Örnek Mesleki Eğitim Merkezi', 'Aydın', 1, 'Kasım')"
+  ).run();
+  const schoolId = sRes.meta.last_row_id;
+
+  const p1234 = await hashPassword("1234");
+  const pSuper = await hashPassword("super123");
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, 'superadmin', ?, 'Sistem Yöneticisi', 'Sistem Yöneticisi', 'SUPER_ADMIN')").bind(schoolId, pSuper),
+    env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, 'idare', ?, 'Okul İdaresi', 'İdare', 'IDARE')").bind(schoolId, p1234),
+    env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, 'ahmet.hoca', ?, 'Ahmet YILMAZ', 'Ahmet YILMAZ', 'OGRETMEN')").bind(schoolId, p1234),
+    env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, 'egeteknik', ?, 'EGE TEKNİK MAKİNA LTD. ŞTİ.', 'EGE TEKNİK MAKİNA LTD. ŞTİ.', 'ISLETME')").bind(schoolId, p1234),
+    env.DB.prepare("INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status) VALUES (?, 'EGE TEKNİK MAKİNA LTD. ŞTİ.', 'Mehmet DEMİR', 'Kasım', 14037.75, 'Ahmet YILMAZ', 'BEKLIYOR')").bind(schoolId),
+    env.DB.prepare("INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status) VALUES (?, 'EGE TEKNİK MAKİNA LTD. ŞTİ.', 'Burak ŞAHİN', 'Kasım', 9358.50, 'Ahmet YILMAZ', 'BEKLIYOR')").bind(schoolId),
+  ]);
+}
+
+async function authenticate(request, env) {
+  const authHeader = request.headers.get("Authorization") || "";
+  const url = new URL(request.url);
+  const rawToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : (url.searchParams.get("token") || "");
+  if (!rawToken) return null;
+  try {
+    const payload = await verifyJwt(rawToken, getSecret(env));
+    const user = await env.DB.prepare("SELECT * FROM users WHERE id=? AND is_active=1").bind(Number(payload.sub)).first();
+    if (!user) return null;
+    const school = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(user.school_id).first();
+    if (!school) return null;
+    return { user, school };
+  } catch {
+    return null;
+  }
+}
+
+async function computeCounts(env, user, month = null) {
+  let sql = "SELECT status, COUNT(*) as cnt FROM receipt_records WHERE school_id=?";
+  const binds = [user.school_id];
+  if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
+  else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
+  if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
+  sql += " GROUP BY status";
+  const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+  const counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0, ALL: 0 };
+  for (const r of rows) {
+    counts[r.status] = Number(r.cnt);
+    counts.ALL += Number(r.cnt);
+  }
+  return counts;
+}
+
+async function attachSummaries(env, records) {
+  if (!records.length) return [];
+  const ids = records.map((r) => r.id);
+  const filesRes = await env.DB.prepare(
+    `SELECT record_id, file_status, amount_match, verification_json FROM receipt_files WHERE school_id=? AND record_id IN (${ids.map(() => "?").join(",")})`
+  ).bind(records[0].school_id, ...ids).all();
+
+  const byRec = new Map();
+  for (const f of filesRes.results || []) {
+    if (!byRec.has(f.record_id)) byRec.set(f.record_id, []);
+    byRec.get(f.record_id).push(f);
+  }
+
+  return records.map((rec) => {
+    const files = byRec.get(rec.id) || [];
+    const active = files.filter((f) => f.file_status !== "REJECTED");
+    const rejected = files.filter((f) => f.file_status === "REJECTED");
+    const hasMatch = active.some((f) => f.amount_match === "MATCH");
+    const hasMismatch = active.some((f) => f.amount_match === "MISMATCH") && !hasMatch;
+    const autoReady = active.some((f) => parseJsonSafe(f.verification_json)?.all_passed === true);
+    return {
+      ...rec,
+      active_file_count: active.length,
+      rejected_file_count: rejected.length,
+      amount_signal: hasMatch ? "MATCH" : hasMismatch ? "MISMATCH" : "UNKNOWN",
+      auto_ready: autoReady,
+    };
+  });
+}
+
+// ============ MAIN ROUTER ============
+export default {
+  async fetch(request, env) {
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request, env) });
+    }
+
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    try {
+      if (path === "/api/health") {
+        return jsonResp({ status: "ok", version: "2.1.0-cloud" }, 200, request, env);
+      }
+
+      await ensureDemoSeed(env);
+
+      // ----- PUBLIC AUTH -----
+      if (path === "/api/v1/auth/schools/public" && method === "GET") {
+        const rows = (await env.DB.prepare("SELECT code, name, city, submission_open FROM schools ORDER BY name ASC").all()).results || [];
+        return jsonResp({ schools: rows.map((s) => ({ ...s, submission_open: Boolean(s.submission_open) })) }, 200, request, env);
+      }
+
+      if (path === "/api/v1/auth/login" && method === "POST") {
+        const body = await request.json();
+        const code = String(body.school_code || "").trim().toUpperCase();
+        const school = await env.DB.prepare("SELECT * FROM schools WHERE code=?").bind(code).first();
+        if (!school) return jsonResp({ detail: `'${code}' kodlu okul bulunamadı.` }, 404, request, env);
+
+        const uname = String(body.username || "").trim();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE school_id=? AND LOWER(username)=LOWER(?) AND is_active=1")
+          .bind(school.id, uname).first();
+        if (!user || !(await verifyPassword(String(body.password || ""), user.password_hash))) {
+          return jsonResp({ detail: "Kullanıcı adı veya şifre hatalı!" }, 401, request, env);
+        }
+        await env.DB.prepare("UPDATE users SET last_login=datetime('now') WHERE id=?").bind(user.id).run();
+        const token = await signJwt({ sub: String(user.id), school_id: school.id, role: user.role }, getSecret(env));
+        return jsonResp({ access_token: token, token_type: "bearer", user: serializeUser(user, school) }, 200, request, env);
+      }
+
+      if (path === "/api/v1/auth/register-school" && method === "POST") {
+        const b = await request.json();
+        const code = String(b.school_code || "").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+        if (code.length < 3) return jsonResp({ detail: "Okul kodu en az 3 karakter olmalıdır." }, 400, request, env);
+        const dup = await env.DB.prepare("SELECT id FROM schools WHERE code=?").bind(code).first();
+        if (dup) return jsonResp({ detail: "Bu okul kodu zaten kayıtlı." }, 409, request, env);
+
+        const sRes = await env.DB.prepare(
+          "INSERT INTO schools (code, name, city, submission_open) VALUES (?, ?, ?, 1)"
+        ).bind(code, String(b.school_name || "").trim(), String(b.city || "").trim()).run();
+        const schoolId = sRes.meta.last_row_id;
+
+        const pwdHash = await hashPassword(String(b.admin_password || ""));
+        const uRes = await env.DB.prepare(
+          "INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, 'İdare', 'IDARE')"
+        ).bind(schoolId, String(b.admin_username || "").trim(), pwdHash, String(b.admin_full_name || "Okul İdaresi").trim()).run();
+
+        const school = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(schoolId).first();
+        const user = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(uRes.meta.last_row_id).first();
+        const token = await signJwt({ sub: String(user.id), school_id: school.id, role: user.role }, getSecret(env));
+        return jsonResp({ access_token: token, token_type: "bearer", user: serializeUser(user, school) }, 200, request, env);
+      }
+
+      // ----- GOOGLE DRIVE OAUTH CALLBACK (Public GET redirect from Google) -----
+      if (path === "/api/v1/drive/callback" && method === "GET") {
+        const err = url.searchParams.get("error");
+        const code = url.searchParams.get("code");
+        const state = url.searchParams.get("state");
+        const defaultFront = env.FRONTEND_URL || "https://mkarademir09.github.io/dekont-takip/";
+        if (err) return Response.redirect(`${defaultFront}?drive_error=${encodeURIComponent(err)}`, 302);
+        if (!code || !state) return new Response("Eksik parametre", { status: 400 });
+
+        let payload;
+        try {
+          payload = await verifyJwt(state, getSecret(env));
+        } catch {
+          return new Response("Bağlantı süresi doldu, lütfen uygulamadan tekrar deneyin.", { status: 400 });
+        }
+        const frontReturn = payload.frontend_url || defaultFront;
+        const school = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(Number(payload.school_id)).first();
+        if (!school) return new Response("Okul bulunamadı", { status: 404 });
+
+        const tokR = await fetch(GOOGLE_TOKEN_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            code,
+            client_id: env.GOOGLE_CLIENT_ID || "",
+            client_secret: env.GOOGLE_CLIENT_SECRET || "",
+            redirect_uri: payload.redirect_uri,
+            grant_type: "authorization_code",
+          }),
+        });
+        if (!tokR.ok) return new Response(`Token hatası: ${await tokR.text()}`, { status: 500 });
+        const tokens = await tokR.json();
+
+        let email = school.drive_email || "";
+        if (tokens.access_token) {
+          const uiR = await fetch(GOOGLE_USERINFO_URL, { headers: { Authorization: `Bearer ${tokens.access_token}` } });
+          if (uiR.ok) email = (await uiR.json()).email || email;
+        }
+        const secret = getSecret(env);
+        const encRefresh = tokens.refresh_token ? await encryptToken(tokens.refresh_token, secret) : school.drive_refresh_token;
+        const encAccess = await encryptToken(tokens.access_token, secret);
+        const expIso = new Date(Date.now() + Number(tokens.expires_in || 3500) * 1000).toISOString();
+
+        await env.DB.prepare(
+          "UPDATE schools SET drive_connected=1, drive_email=?, drive_refresh_token=?, drive_access_token=?, drive_token_expiry=? WHERE id=?"
+        ).bind(email, encRefresh, encAccess, expIso, school.id).run();
+
+        const updatedSchool = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();
+        await ensureSchoolFolders(env, updatedSchool);
+        await env.DB.prepare(
+          "INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, 'IDARE', 'DRIVE_CONNECT', ?)"
+        ).bind(school.id, payload.actor_name || "İdare", `Google Drive bağlandı (${email}) ve 4 klasör oluşturuldu.`).run();
+
+        return Response.redirect(`${frontReturn}${frontReturn.includes("?") ? "&" : "?"}drive_connected=1`, 302);
+      }
+
+      // ----- AUTHENTICATED ROUTES -----
+      const ctx = await authenticate(request, env);
+      if (!ctx) return jsonResp({ detail: "Giriş yapmanız gerekiyor." }, 401, request, env);
+      const { user, school } = ctx;
+      const isAdmin = user.role === "IDARE" || user.role === "SUPER_ADMIN";
+
+      if (path === "/api/v1/auth/me" && method === "GET") {
+        return jsonResp(serializeUser(user, school), 200, request, env);
+      }
+
+      // ----- DRIVE ROUTES -----
+      if (path === "/api/v1/drive/status" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const fUrl = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : "");
+        const cnt = await env.DB.prepare("SELECT COUNT(*) as c FROM receipt_files WHERE school_id=? AND storage_backend='gdrive'").bind(school.id).first();
+        return jsonResp({
+          oauth_configured: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+          connected: Boolean(school.drive_connected),
+          email: school.drive_email || "",
+          local_files_count: 0,
+          drive_files_count: Number(cnt?.c || 0),
+          folders: {
+            root: { id: school.drive_root_folder_id, url: fUrl(school.drive_root_folder_id) },
+            pending: { id: school.drive_pending_folder_id, url: fUrl(school.drive_pending_folder_id) },
+            approved: { id: school.drive_approved_folder_id, url: fUrl(school.drive_approved_folder_id) },
+            missing: { id: school.drive_missing_folder_id, url: fUrl(school.drive_missing_folder_id) },
+            rejected: { id: school.drive_rejected_folder_id, url: fUrl(school.drive_rejected_folder_id) },
+          },
+        }, 200, request, env);
+      }
+
+      if (path === "/api/v1/drive/connect-url" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+          return jsonResp({ detail: "Sunucuda Google OAuth yapılandırılmamış." }, 400, request, env);
+        }
+        const redirectUri = `${url.origin}/api/v1/drive/callback`;
+        const frontendUrl = url.searchParams.get("return_url") || env.FRONTEND_URL || "https://mkarademir09.github.io/dekont-takip/";
+        const state = await signJwt(
+          { school_id: school.id, actor_name: user.full_name, redirect_uri: redirectUri, frontend_url: frontendUrl },
+          getSecret(env),
+          900
+        );
+        const authUrl = `${GOOGLE_AUTH_URL}?${new URLSearchParams({
+          client_id: env.GOOGLE_CLIENT_ID,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          scope: OAUTH_SCOPES,
+          access_type: "offline",
+          prompt: "consent",
+          include_granted_scopes: "true",
+          state,
+        }).toString()}`;
+        return jsonResp({ auth_url: authUrl, redirect_uri: redirectUri }, 200, request, env);
+      }
+
+      if (path === "/api/v1/drive/disconnect" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        await env.DB.prepare("UPDATE schools SET drive_connected=0, drive_access_token='', drive_refresh_token='', drive_token_expiry=NULL WHERE id=?")
+          .bind(school.id).run();
+        return jsonResp({ status: "ok", message: "Google Drive bağlantısı kesildi." }, 200, request, env);
+      }
+
+      // ----- RECORDS ROUTES -----
+      if ((path === "/api/v1/records/" || path === "/api/v1/records") && method === "GET") {
+        const status = url.searchParams.get("status");
+        const month = url.searchParams.get("month");
+        const teacher = url.searchParams.get("teacher");
+        const business = url.searchParams.get("business");
+        const q = (url.searchParams.get("q") || "").trim();
+
+        let scopeSql = "WHERE school_id=?";
+        const scopeBinds = [school.id];
+        if (user.role === "OGRETMEN") { scopeSql += " AND teacher_name=?"; scopeBinds.push(user.related_name); }
+        else if (user.role === "ISLETME") { scopeSql += " AND business_name=?"; scopeBinds.push(user.related_name); }
+
+        const optRows = (await env.DB.prepare(`SELECT DISTINCT month, teacher_name, business_name FROM receipt_records ${scopeSql}`).bind(...scopeBinds).all()).results || [];
+        const months = [...new Set(optRows.map((r) => r.month).filter(Boolean))].sort();
+        const teachers = [...new Set(optRows.map((r) => r.teacher_name).filter(Boolean))].sort();
+        const businesses = [...new Set(optRows.map((r) => r.business_name).filter(Boolean))].sort();
+
+        const counts = await computeCounts(env, user, month);
+
+        let fSql = scopeSql;
+        const fBinds = [...scopeBinds];
+        if (month && month !== "ALL") { fSql += " AND month=?"; fBinds.push(month); }
+        if (status && status !== "ALL") {
+          if (status === "ACTIONABLE") fSql += " AND status IN ('BEKLIYOR','EKSIK','RET')";
+          else { fSql += " AND status=?"; fBinds.push(status); }
+        }
+        if (teacher && teacher !== "ALL" && isAdmin) { fSql += " AND teacher_name=?"; fBinds.push(teacher); }
+        if (business && business !== "ALL") { fSql += " AND business_name=?"; fBinds.push(business); }
+        if (q) {
+          const like = `%${q}%`;
+          fSql += " AND (student_name LIKE ? OR business_name LIKE ? OR teacher_name LIKE ? OR admin_note LIKE ?)";
+          fBinds.push(like, like, like, like);
+        }
+
+        const recs = (await env.DB.prepare(`SELECT * FROM receipt_records ${fSql} ORDER BY updated_at DESC, student_name ASC`).bind(...fBinds).all()).results || [];
+        const records = await attachSummaries(env, recs);
+        return jsonResp({ submission_open: Boolean(school.submission_open), counts, filters: { months, teachers, businesses }, records }, 200, request, env);
+      }
+
+      if (path === "/api/v1/records/dashboard" && method === "GET") {
+        const month = url.searchParams.get("month");
+        let sql = "SELECT * FROM receipt_records WHERE school_id=?";
+        const binds = [school.id];
+        if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
+        else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
+        if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
+        const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+
+        const counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0 };
+        let totalAmount = 0, approvedAmount = 0;
+        const tMap = {}, bPend = {};
+        for (const r of recs) {
+          counts[r.status] = (counts[r.status] || 0) + 1;
+          const amt = Number(r.expected_amount || 0);
+          totalAmount += amt;
+          if (r.status === "ONAYLANDI") approvedAmount += amt;
+          const tk = r.teacher_name || "Atanmamış";
+          if (!tMap[tk]) tMap[tk] = { teacher: tk, total: 0, approved: 0, review: 0, missing: 0, pending: 0 };
+          tMap[tk].total++;
+          if (r.status === "ONAYLANDI") tMap[tk].approved++;
+          else if (r.status === "KONTROL") tMap[tk].review++;
+          else if (r.status === "EKSIK" || r.status === "RET") tMap[tk].missing++;
+          else tMap[tk].pending++;
+          if (r.status === "BEKLIYOR" || r.status === "EKSIK" || r.status === "RET") {
+            bPend[r.business_name] = (bPend[r.business_name] || 0) + 1;
+          }
+        }
+        const logs = (await env.DB.prepare("SELECT * FROM audit_logs WHERE school_id=? ORDER BY created_at DESC LIMIT 12").bind(school.id).all()).results || [];
+        return jsonResp({
+          total: recs.length,
+          counts,
+          completion_rate: recs.length ? Math.round((counts.ONAYLANDI / recs.length) * 1000) / 10 : 0,
+          total_amount: Math.round(totalAmount * 100) / 100,
+          approved_amount: Math.round(approvedAmount * 100) / 100,
+          teacher_stats: Object.values(tMap).sort((a, b) => (b.approved / (b.total || 1)) - (a.approved / (a.total || 1))),
+          top_pending_businesses: Object.entries(bPend).map(([business, pending_count]) => ({ business, pending_count })).sort((a, b) => b.pending_count - a.pending_count).slice(0, 10),
+          recent_logs: logs,
+        }, 200, request, env);
+      }
+
+      if ((path === "/api/v1/records/" || path === "/api/v1/records") && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const extId = `${b.student_name} - ${b.month} - ₺${Number(b.expected_amount || 0).toFixed(2)} - ${b.business_name}`;
+        const r = await env.DB.prepare(
+          "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?)"
+        ).bind(school.id, b.business_name.trim(), b.student_name.trim(), b.month.trim(), Number(b.expected_amount || 0), (b.teacher_name || "").trim(), (b.business_phone || "").trim(), (b.teacher_phone || "").trim(), extId).run();
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(r.meta.last_row_id).first();
+        return jsonResp({ status: "ok", record: (await attachSummaries(env, [rec]))[0] }, 200, request, env);
+      }
+
+      const recDetailMatch = path.match(/^\/api\/v1\/records\/(\d+)$/);
+      if (recDetailMatch && method === "GET") {
+        const recId = Number(recDetailMatch[1]);
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+        if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+
+        const files = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
+        const logs = (await env.DB.prepare("SELECT * FROM audit_logs WHERE record_id=? ORDER BY created_at DESC LIMIT 20").bind(recId).all()).results || [];
+        return jsonResp({
+          record: (await attachSummaries(env, [rec]))[0],
+          active_files: files.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
+          rejected_files: files.filter((f) => f.file_status === "REJECTED").map(serializeFile),
+          logs,
+        }, 200, request, env);
+      }
+
+      // ----- UPLOAD TO SCHOOL'S GOOGLE DRIVE -----
+      const uploadMatch = path.match(/^\/api\/v1\/files\/upload\/(\d+)$/);
+      if (uploadMatch && method === "POST") {
+        if (!school.submission_open && !isAdmin) {
+          return jsonResp({ detail: "Dekont toplama süreci okul idaresi tarafından kapatılmıştır." }, 403, request, env);
+        }
+        if (!school.drive_connected) {
+          return jsonResp({ detail: "Okul idaresi henüz Google Drive hesabını bağlamamış (Yönetim → Google Drive)." }, 400, request, env);
+        }
+        const recId = Number(uploadMatch[1]);
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+        if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+
+        const formData = await request.formData();
+        const files = formData.getAll("files");
+        const verMetaRaw = formData.get("verifications") || "[]";
+        const verList = parseJsonSafe(String(verMetaRaw)) || [];
+
+        if (!files.length) return jsonResp({ detail: "Lütfen en az bir dosya seçin." }, 400, request, env);
+
+        const folders = await ensureSchoolFolders(env, school);
+        const existingCnt = Number((await env.DB.prepare("SELECT COUNT(*) as c FROM receipt_files WHERE record_id=? AND file_status!='REJECTED'").bind(recId).first())?.c || 0);
+
+        let autoApprovedNow = false;
+        const uploadedNames = [];
+
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          if (!f || typeof f.arrayBuffer !== "function") continue;
+          const buf = await f.arrayBuffer();
+          const origName = f.name || `dekont_${i + 1}.pdf`;
+          const mime = f.type || (origName.toLowerCase().endsWith(".pdf") ? "application/pdf" : "image/jpeg");
+          const ext = mime.includes("pdf") ? ".pdf" : ".jpg";
+          const ver = verList[i] || null;
+
+          const willAutoApprove = Boolean(school.auto_approve_enabled) && Boolean(ver?.all_passed);
+          if (willAutoApprove) autoApprovedNow = true;
+
+          const targetFolder = willAutoApprove ? folders.approved : folders.pending;
+          const seq = existingCnt + i + 1;
+          const driveName = buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext, seq > 1 ? `(Belge ${seq})` : "");
+          const up = await uploadToDrive(env, school, targetFolder, driveName, mime, buf);
+
+          await env.DB.prepare(
+            `INSERT INTO receipt_files (school_id, record_id, original_name, storage_backend, drive_file_id, drive_web_link, mime_type, file_size, file_status, uploaded_by_name, uploaded_by_role, detected_amount, amount_match, extracted_summary, verification_json)
+             VALUES (?, ?, ?, 'gdrive', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            school.id, recId, origName, up.id, up.link, mime, buf.byteLength,
+            willAutoApprove ? "APPROVED" : "ACTIVE",
+            user.full_name, user.role,
+            ver?.detected_amount ?? null,
+            ver?.amount_match || "UNKNOWN",
+            ver?.summary || (mime.includes("pdf") ? "PDF dekont" : "Görsel dekont"),
+            ver ? JSON.stringify(ver) : ""
+          ).run();
+          uploadedNames.push(origName);
+        }
+
+        if (autoApprovedNow) {
+          await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE record_id=? AND file_status!='REJECTED'").bind(recId).run();
+          await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by='Otomatik Kontrol (4/4)', reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?").bind(recId).run();
+          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'AUTO_APPROVE', ?)").bind(school.id, recId, user.full_name, user.role, `Yükleme anında 4/4 otomatik onaylandı: ${uploadedNames.join(", ")}`).run();
+        } else {
+          const oldNote = (rec.admin_note || "").trim();
+          const newNote = oldNote && !oldNote.includes("(Yeni belge eklendi)") ? `${oldNote} (Yeni belge eklendi)` : oldNote;
+          await env.DB.prepare("UPDATE receipt_records SET status='KONTROL', admin_note=?, updated_at=datetime('now') WHERE id=?").bind(newNote, recId).run();
+          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'UPLOAD', ?)").bind(school.id, recId, user.full_name, user.role, `${uploadedNames.length} dekont Drive'a yüklendi`).run();
+        }
+
+        const updatedRec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
+        const allFiles = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
+        return jsonResp({
+          status: "ok",
+          uploaded_count: uploadedNames.length,
+          auto_approved: autoApprovedNow,
+          record: (await attachSummaries(env, [updatedRec]))[0],
+          active_files: allFiles.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
+          rejected_files: allFiles.filter((f) => f.file_status === "REJECTED").map(serializeFile),
+        }, 200, request, env);
+      }
+
+      // ----- STREAM FILE FROM GOOGLE DRIVE -----
+      const fileContentMatch = path.match(/^\/api\/v1\/files\/(\d+)\/(content|thumb)$/);
+      if (fileContentMatch && method === "GET") {
+        const fid = Number(fileContentMatch[1]);
+        const rf = await env.DB.prepare("SELECT rf.*, rr.teacher_name, rr.business_name FROM receipt_files rf JOIN receipt_records rr ON rr.id=rf.record_id WHERE rf.id=? AND rf.school_id=?").bind(fid, school.id).first();
+        if (!rf) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
+        if (user.role === "OGRETMEN" && rf.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (user.role === "ISLETME" && rf.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+
+        const token = await getValidDriveToken(env, school);
+        const driveResp = await fetch(`${DRIVE_API}/files/${rf.drive_file_id}?alt=media`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!driveResp.ok) return jsonResp({ detail: "Drive dosyası okunamadı." }, 502, request, env);
+        return new Response(driveResp.body, {
+          status: 200,
+          headers: {
+            "Content-Type": rf.mime_type || "application/octet-stream",
+            "Cache-Control": "private, max-age=3600",
+            ...corsHeaders(request, env),
+          },
+        });
+      }
+
+      // ----- ADMIN REVIEW ACTIONS -----
+      const reviewMatch = path.match(/^\/api\/v1\/files\/review\/(\d+)$/);
+      if (reviewMatch && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const recId = Number(reviewMatch[1]);
+        const body = await request.json();
+        const action = String(body.action || "").toLowerCase();
+        const note = String(body.note || "").trim();
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+        const files = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
+
+        const folderMap = {
+          pending: school.drive_pending_folder_id,
+          approved: school.drive_approved_folder_id,
+          missing: school.drive_missing_folder_id,
+          rejected: school.drive_rejected_folder_id,
+        };
+        const moveOne = async (f, key, tag = "") => {
+          const ext = (f.mime_type || "").includes("pdf") ? ".pdf" : ".jpg";
+          const newName = buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext, tag);
+          await moveDriveFile(env, school, f.drive_file_id, folderMap[key], newName);
+        };
+
+        let message = "";
+        let newStatus = rec.status;
+        let newNote = note;
+
+        if (action === "approve_all") {
+          const active = files.filter((f) => f.file_status !== "REJECTED");
+          for (let i = 0; i < active.length; i++) {
+            await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE id=?").bind(active[i].id).run();
+            await moveOne(active[i], "approved", active.length > 1 ? `(${i + 1})` : "");
+          }
+          newStatus = "ONAYLANDI";
+          message = `${rec.student_name} onaylandı.`;
+        } else if (action === "mark_missing") {
+          const active = files.filter((f) => f.file_status !== "REJECTED");
+          for (const f of active) {
+            await env.DB.prepare("UPDATE receipt_files SET file_status='MISSING' WHERE id=?").bind(f.id).run();
+            await moveOne(f, "missing", "[EKSİK]");
+          }
+          newStatus = "EKSIK";
+          newNote = note || "Eksik evrak / eksik tutar";
+          message = `${rec.student_name} Eksik olarak işaretlendi.`;
+        } else if (action === "reject_file") {
+          const target = files.find((f) => f.id === Number(body.file_id));
+          if (!target) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
+          await env.DB.prepare("UPDATE receipt_files SET file_status='REJECTED', reject_reason=? WHERE id=?").bind(note || "Geçersiz belge", target.id).run();
+          await moveOne(target, "rejected", `[İPTAL-${target.id}]`);
+          const rem = files.filter((f) => f.id !== target.id);
+          if (rem.some((f) => f.file_status === "ACTIVE")) newStatus = "KONTROL";
+          else if (rem.some((f) => f.file_status === "MISSING")) { newStatus = "EKSIK"; newNote = note || rec.admin_note || "Son dosya reddedildi"; }
+          else if (rem.some((f) => f.file_status === "APPROVED")) newStatus = "ONAYLANDI";
+          else { newStatus = "RET"; newNote = note || "Dekont reddedildi, lütfen doğru dekontu yükleyin."; }
+          message = `'${target.original_name}' reddedildi.`;
+        } else if (action === "restore_file") {
+          const target = files.find((f) => f.id === Number(body.file_id));
+          if (!target) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
+          await env.DB.prepare("UPDATE receipt_files SET file_status='ACTIVE', reject_reason='' WHERE id=?").bind(target.id).run();
+          await moveOne(target, "pending", "(Geri Alındı)");
+          newStatus = "KONTROL";
+          newNote = note || "Belge geri kazanıldı.";
+          message = `'${target.original_name}' geri kazanıldı.`;
+        } else if (action === "revert_review") {
+          for (const f of files.filter((x) => x.file_status === "APPROVED" || x.file_status === "MISSING")) {
+            await env.DB.prepare("UPDATE receipt_files SET file_status='ACTIVE' WHERE id=?").bind(f.id).run();
+            await moveOne(f, "pending");
+          }
+          newStatus = "KONTROL";
+          message = "Tekrar Kontrol Ediliyor durumuna alındı.";
+        }
+
+        await env.DB.prepare("UPDATE receipt_records SET status=?, admin_note=?, reviewed_by=?, reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?")
+          .bind(newStatus, newNote, user.full_name, recId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, ?, ?)")
+          .bind(school.id, recId, user.full_name, user.role, action.toUpperCase(), message).run();
+
+        const updatedRec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
+        const updatedFiles = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
+        return jsonResp({
+          status: "ok",
+          message,
+          counts: await computeCounts(env, user, body.month),
+          record: (await attachSummaries(env, [updatedRec]))[0],
+          active_files: updatedFiles.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
+          rejected_files: updatedFiles.filter((f) => f.file_status === "REJECTED").map(serializeFile),
+        }, 200, request, env);
+      }
+
+      // ----- BATCH AUTO-VERIFY (uses stored 4-point verifications from client PDF.js) -----
+      if (path === "/api/v1/files/auto-verify" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const body = await request.json();
+        const statuses = body.include_missing ? ["KONTROL", "EKSIK"] : ["KONTROL"];
+        let sql = `SELECT * FROM receipt_records WHERE school_id=? AND status IN (${statuses.map(() => "?").join(",")})`;
+        const binds = [school.id, ...statuses];
+        if (body.month && body.month !== "ALL") { sql += " AND month=?"; binds.push(body.month); }
+        const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+
+        const results = [];
+        let passedCount = 0, approvedCount = 0, mismatchCount = 0;
+        const reportLines = [];
+
+        for (const rec of recs) {
+          const files = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? AND file_status!='REJECTED' ORDER BY created_at DESC").bind(rec.id).all()).results || [];
+          const pdfFiles = files.filter((f) => (f.mime_type || "").includes("pdf"));
+          let bestVer = null;
+          for (const pf of pdfFiles) {
+            const v = parseJsonSafe(pf.verification_json);
+            if (v && (!bestVer || (v.passed_count || 0) > (bestVer.passed_count || 0))) bestVer = v;
+            if (v?.all_passed) break;
+          }
+          const isPassed = Boolean(bestVer?.all_passed);
+          let approvedNow = false;
+          if (isPassed) {
+            passedCount++;
+            if (!body.dry_run) {
+              for (const f of files) {
+                await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE id=?").bind(f.id).run();
+                const ext = (f.mime_type || "").includes("pdf") ? ".pdf" : ".jpg";
+                await moveDriveFile(env, school, f.drive_file_id, school.drive_approved_folder_id, buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext));
+              }
+              await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by=?, reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?")
+                .bind(`Otomatik Kontrol (${user.full_name})`, rec.id).run();
+              approvedNow = true;
+              approvedCount++;
+            }
+            reportLines.push(`${approvedNow ? "[ONAYLANDI]" : "[4/4 HAZIR]"} ${rec.student_name} - ${rec.month} - ${rec.business_name}`);
+          } else {
+            mismatchCount++;
+            const reasons = bestVer?.reasons || [pdfFiles.length ? "Manuel kontrol gerekli" : "PDF belgesi yok (görsel veya boş)"];
+            reportLines.push(`[UYUŞMAZLIK] ${rec.student_name} - ${rec.month} - ${rec.business_name}\n    Sebep: ${reasons.join(" | ")}`);
+          }
+          results.push({
+            record_id: rec.id,
+            student_name: rec.student_name,
+            business_name: rec.business_name,
+            month: rec.month,
+            expected_amount: rec.expected_amount,
+            passed: isPassed,
+            approved_now: approvedNow,
+            checks: bestVer?.checks || {},
+            reasons: bestVer?.reasons || (isPassed ? [] : [pdfFiles.length ? "Manuel kontrol" : "PDF yok"]),
+          });
+        }
+
+        const reportText = [
+          `DEKONT OTOMATİK KONTROL RAPORU (${new Date().toLocaleString("tr-TR")})`,
+          `Okul: ${school.name} (${school.code})`,
+          "=".repeat(70),
+          `İncelenen: ${results.length} | 4/4 Uygun: ${passedCount} | Manuel: ${mismatchCount}`,
+          "=".repeat(70), "", ...reportLines,
+        ].join("\n");
+
+        return jsonResp({
+          status: "ok",
+          dry_run: Boolean(body.dry_run),
+          total_scanned: results.length,
+          passed_count: passedCount,
+          approved_count: approvedCount,
+          mismatch_count: mismatchCount,
+          results,
+          report_text: reportText,
+          counts: await computeCounts(env, user, body.month),
+        }, 200, request, env);
+      }
+
+      // ----- ADMIN: SCHOOL, USERS, BULK JSON IMPORT -----
+      if (path === "/api/v1/admin/school" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        return jsonResp(serializeSchool(school), 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/school" && method === "PUT") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        await env.DB.prepare(
+          `UPDATE schools SET
+            name = COALESCE(?, name),
+            city = COALESCE(?, city),
+            submission_open = COALESCE(?, submission_open),
+            active_month = COALESCE(?, active_month),
+            auto_approve_enabled = COALESCE(?, auto_approve_enabled),
+            pay_day_start = COALESCE(?, pay_day_start),
+            pay_day_end = COALESCE(?, pay_day_end),
+            whatsapp_template = COALESCE(?, whatsapp_template)
+           WHERE id=?`
+        ).bind(
+          b.name ?? null, b.city ?? null,
+          typeof b.submission_open === "boolean" ? (b.submission_open ? 1 : 0) : null,
+          b.active_month ?? null,
+          typeof b.auto_approve_enabled === "boolean" ? (b.auto_approve_enabled ? 1 : 0) : null,
+          b.pay_day_start ?? null, b.pay_day_end ?? null, b.whatsapp_template ?? null,
+          school.id
+        ).run();
+        const updated = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();
+        return jsonResp({ status: "ok", school: serializeSchool(updated) }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/users" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const rows = (await env.DB.prepare("SELECT id, username, full_name, related_name, role, phone, is_active, last_login FROM users WHERE school_id=? ORDER BY role ASC, full_name ASC").bind(school.id).all()).results || [];
+        return jsonResp({ users: rows.map((u) => ({ ...u, is_active: Boolean(u.is_active) })) }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/users" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const dup = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?)").bind(school.id, b.username.trim()).first();
+        if (dup) return jsonResp({ detail: "Bu kullanıcı adı zaten mevcut." }, 409, request, env);
+        const ph = await hashPassword(b.password);
+        const r = await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, phone) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(school.id, b.username.trim(), ph, b.full_name.trim(), (b.related_name || b.full_name).trim(), b.role, (b.phone || "").trim()).run();
+        return jsonResp({ status: "ok", id: r.meta.last_row_id }, 200, request, env);
+      }
+
+      const userIdMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)$/);
+      if (userIdMatch && method === "PUT") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        if (b.password) {
+          const ph = await hashPassword(b.password);
+          await env.DB.prepare("UPDATE users SET password_hash=? WHERE id=? AND school_id=?").bind(ph, Number(userIdMatch[1]), school.id).run();
+        }
+        return jsonResp({ status: "ok" }, 200, request, env);
+      }
+
+      if (userIdMatch && method === "DELETE") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (Number(userIdMatch[1]) === user.id) return jsonResp({ detail: "Kendi hesabınızı silemezsiniz." }, 400, request, env);
+        await env.DB.prepare("DELETE FROM users WHERE id=? AND school_id=? AND role!='SUPER_ADMIN'").bind(Number(userIdMatch[1]), school.id).run();
+        return jsonResp({ status: "ok" }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/users/auto-generate" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const col = b.target_role === "OGRETMEN" ? "teacher_name" : "business_name";
+        const names = ((await env.DB.prepare(`SELECT DISTINCT ${col} as n FROM receipt_records WHERE school_id=? AND ${col}!=''`).bind(school.id).all()).results || []).map((r) => r.n.trim()).filter(Boolean);
+        const existing = (await env.DB.prepare("SELECT username, related_name, role FROM users WHERE school_id=?").bind(school.id).all()).results || [];
+        const exRel = new Set(existing.map((u) => `${u.role}|${u.related_name.toLowerCase()}`));
+        const exU = new Set(existing.map((u) => u.username.toLowerCase()));
+        const pwd = b.default_password || "1234";
+        const ph = await hashPassword(pwd);
+        const created = [];
+        for (const name of names.sort()) {
+          if (exRel.has(`${b.target_role}|${name.toLowerCase()}`)) continue;
+          let base = slugUsername(name), uname = base, c = 2;
+          while (exU.has(uname.toLowerCase())) { uname = `${base}${c++}`; }
+          exU.add(uname.toLowerCase());
+          await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(school.id, uname, ph, name, name, b.target_role).run();
+          created.push({ name, username: uname, password: pwd, role: b.target_role });
+        }
+        return jsonResp({ status: "ok", created_count: created.length, created }, 200, request, env);
+      }
+
+      // Browser-parsed Excel bulk import (zero server xlsx parser overhead!)
+      if (path === "/api/v1/admin/import-rows" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const rows = b.records || [];
+        const usersIn = b.users || [];
+        let createdRecords = 0, updatedRecords = 0, createdUsers = 0;
+
+        const existingRecs = (await env.DB.prepare("SELECT id, business_name, student_name, month FROM receipt_records WHERE school_id=?").bind(school.id).all()).results || [];
+        const idxMap = new Map(existingRecs.map((r) => [`${r.business_name.toLowerCase()}|${r.student_name.toLowerCase()}|${r.month.toLowerCase()}`, r.id]));
+
+        for (const r of rows) {
+          if (!r.business_name || !r.student_name) continue;
+          const m = r.month || school.active_month || "Genel";
+          const key = `${r.business_name.toLowerCase()}|${r.student_name.toLowerCase()}|${m.toLowerCase()}`;
+          const exId = idxMap.get(key);
+          if (exId) {
+            if (b.overwrite_status) {
+              await env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
+                .bind(Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", exId).run();
+            } else {
+              await env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
+                .bind(Number(r.expected_amount || 0), r.teacher_name || "", exId).run();
+            }
+            updatedRecords++;
+          } else {
+            const ins = await env.DB.prepare(
+              "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            ).bind(school.id, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "").run();
+            idxMap.set(key, ins.meta.last_row_id);
+            createdRecords++;
+          }
+        }
+
+        if (usersIn.length) {
+          const exU = new Set(((await env.DB.prepare("SELECT LOWER(username) as u FROM users WHERE school_id=?").bind(school.id).all()).results || []).map((x) => x.u));
+          for (const u of usersIn) {
+            if (!u.username || !u.password || exU.has(u.username.toLowerCase())) continue;
+            const ph = await hashPassword(String(u.password));
+            await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
+              .bind(school.id, u.username, ph, u.full_name || u.username, u.related_name || u.full_name || u.username, u.role || "OGRETMEN").run();
+            exU.add(u.username.toLowerCase());
+            createdUsers++;
+          }
+        }
+
+        return jsonResp({ status: "ok", created_records: createdRecords, updated_records: updatedRecords, created_users: createdUsers }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/schools" && method === "GET") {
+        if (user.role !== "SUPER_ADMIN") return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const rows = (await env.DB.prepare(
+          "SELECT s.*, (SELECT COUNT(*) FROM receipt_records r WHERE r.school_id=s.id) as records_count, (SELECT COUNT(*) FROM users u WHERE u.school_id=s.id) as users_count FROM schools s ORDER BY s.created_at DESC"
+        ).all()).results || [];
+        return jsonResp({ schools: rows.map((s) => ({ ...serializeSchool(s), records_count: s.records_count, users_count: s.users_count })) }, 200, request, env);
+      }
+
+      return jsonResp({ detail: "Uç nokta bulunamadı." }, 404, request, env);
+    } catch (err) {
+      return jsonResp({ detail: err?.message || "Sunucu hatası" }, 500, request, env);
+    }
+  },
+};

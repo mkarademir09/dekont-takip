@@ -1,0 +1,658 @@
+import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } from "./api.js";
+import { parseXlsxInBrowser } from "./excel_browser.js";
+import { closeModal, esc, formatDate, openModal, ROLE_LABELS, toast } from "./utils.js";
+
+export async function renderManagement(container, { user, months, initialTab = "excel", onSchoolUpdated, onDataChanged }) {
+  let subTab = initialTab; // excel | drive | users | settings | schools
+  let usersList = [];
+  let schoolSettings = user.school;
+  let driveStatus = null;
+  let schoolsAll = [];
+  let netInfo = null;
+
+  async function refreshUsers() {
+    const res = await apiFetch("/api/v1/admin/users");
+    usersList = res.users || [];
+  }
+
+  async function refreshDrive() {
+    try {
+      driveStatus = await apiFetch("/api/v1/drive/status");
+    } catch (_) {
+      driveStatus = null;
+    }
+  }
+
+  async function refreshSettings() {
+    schoolSettings = await apiFetch("/api/v1/admin/school");
+    if (isCloudMode()) {
+      const base = `${window.location.origin}${window.location.pathname}`;
+      netInfo = { share_url: `${base}?school=${schoolSettings.code}`, school_code: schoolSettings.code };
+    } else {
+      try {
+        netInfo = await apiFetch("/api/v1/admin/network-info");
+      } catch (_) {}
+    }
+  }
+
+  async function refreshSchools() {
+    if (user.role !== "SUPER_ADMIN") return;
+    const res = await apiFetch("/api/v1/admin/schools");
+    schoolsAll = res.schools || [];
+  }
+
+  async function draw() {
+    container.innerHTML = `
+      <div class="page-scroll">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+          <div>
+            <h2 style="font-size:21px; font-weight:800;">Yönetim, Excel & Okul Ayarları</h2>
+            <p style="font-size:13px; color:var(--text-muted);">Mevcut Excel listenizi içeri aktarın, rapor/ZIP indirin, öğretmen ve işletme hesaplarını tek tıkla oluşturun.</p>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📊 Excel & Arşiv</button>
+            <button class="btn ${subTab === "drive" ? "btn-primary" : "btn-outline"}" data-mtab="drive">☁️ Google Drive</button>
+            <button class="btn ${subTab === "users" ? "btn-primary" : "btn-outline"}" data-mtab="users">👥 Kullanıcılar</button>
+            <button class="btn ${subTab === "settings" ? "btn-primary" : "btn-outline"}" data-mtab="settings">⚙️ Okul & Mobil QR</button>
+            ${user.role === "SUPER_ADMIN" ? `<button class="btn ${subTab === "schools" ? "btn-primary" : "btn-outline"}" data-mtab="schools">🌐 Tüm Okullar</button>` : ""}
+          </div>
+        </div>
+        <div id="mgmt-body"></div>
+      </div>
+    `;
+
+    container.querySelectorAll("[data-mtab]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        subTab = btn.dataset.mtab;
+        if (subTab === "drive") await refreshDrive();
+        if (subTab === "users") await refreshUsers();
+        if (subTab === "settings") await refreshSettings();
+        if (subTab === "schools") await refreshSchools();
+        draw();
+      });
+    });
+
+    const body = container.querySelector("#mgmt-body");
+    if (subTab === "excel") renderExcelTab(body);
+    else if (subTab === "drive") renderDriveTab(body);
+    else if (subTab === "users") renderUsersTab(body);
+    else if (subTab === "settings") renderSettingsTab(body);
+    else if (subTab === "schools") renderSchoolsTab(body);
+  }
+
+  function renderDriveTab(body) {
+    const ds = driveStatus || { oauth_configured: false, connected: false, email: "", local_files_count: 0, drive_files_count: 0, folders: {} };
+    const f = ds.folders || {};
+
+    body.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">☁️ Okul Google Drive Depolaması</div>
+            ${ds.connected ? `<span class="badge badge-ONAYLANDI">🟢 Bağlı</span>` : `<span class="badge badge-BEKLIYOR">⚪ Yerel Mod</span>`}
+          </div>
+          <p style="font-size:13px; color:var(--text-muted); margin-bottom:14px;">
+            Google Drive hesabınızı bağladığınızda tüm yeni PDF ve fotoğraf dekontlar <strong>doğrudan sizin Google Drive hesabınıza</strong> yüklenir.
+            Uygulama yalnızca kendi oluşturduğu <strong>Dekont Takip Pro - ${esc(user.school.code)}</strong> klasörüne erişir; diğer Drive dosyalarınıza kesinlikle dokunmaz.
+          </p>
+
+          ${
+            ds.connected
+              ? `
+                <div style="background:var(--success-soft); border:1px solid #a7f3d0; color:#065f46; padding:12px 14px; border-radius:10px; margin-bottom:14px;">
+                  <div><strong>Bağlı Hesap:</strong> ${esc(ds.email || "Google Hesabı")}</div>
+                  <div style="font-size:12.5px; margin-top:4px;">Drive'da saklanan belge: <strong>${ds.drive_files_count}</strong> • Yerelde bekleyen: <strong>${ds.local_files_count}</strong></div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  ${f.root?.url ? `<a href="${esc(f.root.url)}" target="_blank" rel="noopener" class="btn btn-primary">📁 Ana Klasörü Drive'da Aç</a>` : ""}
+                  ${
+                    ds.local_files_count > 0
+                      ? `<button type="button" class="btn btn-success" id="btn-sync-local">☁️ Yerel ${ds.local_files_count} Dosyayı Drive'a Aktar</button>`
+                      : ""
+                  }
+                  <button type="button" class="btn btn-outline" id="btn-drive-reconnect">🔄 Yeniden Bağla</button>
+                  <button type="button" class="btn btn-danger" id="btn-drive-disconnect">Bağlantıyı Kes</button>
+                </div>
+              `
+              : `
+                <div style="background:var(--surface-alt); border:1px solid var(--border); padding:14px; border-radius:10px; margin-bottom:16px; font-size:13px;">
+                  <strong>Nasıl çalışır?</strong>
+                  <ul style="margin:6px 0 0 18px; color:var(--text-muted);">
+                    <li>Aşağıdaki butona tıklayıp okulunuzun Google hesabıyla giriş yapın.</li>
+                    <li>Sistem Drive'ınızda otomatik 4 klasör oluşturur (Kontrol, Onaylananlar, Eksikler, Ret).</li>
+                    <li>Öğretmen/İşletme dekont yükledikçe dosyalar anında Drive'ınıza gider; siz Onay/Eksik/Ret dedikçe klasörler arası taşınır.</li>
+                  </ul>
+                </div>
+                <button type="button" class="btn btn-primary btn-lg" id="btn-drive-connect" ${!ds.oauth_configured ? "disabled" : ""}>
+                  🔗 Google Drive Hesabımı Bağla
+                </button>
+                ${!ds.oauth_configured ? `<div style="font-size:12px; color:var(--danger); margin-top:8px;">Sunucuda Google OAuth yapılandırılmamış.</div>` : ""}
+              `
+          }
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">🗂️ Otomatik Klasör Yapısı</div></div>
+          ${
+            ds.connected && f.root?.url
+              ? `
+                <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
+                  İdare panelinde verdiğiniz kararlar bu klasörlere anında yansır:
+                </p>
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  <a href="${esc(f.pending?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🔎 1 - Kontrol Edilenler (Yeni Yüklenenler) ↗</a>
+                  <a href="${esc(f.approved?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">✅ 2 - Onaylananlar (Onaylı Arşiv) ↗</a>
+                  <a href="${esc(f.missing?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">⚠️ 3 - Eksikler (Tamamlayıcı Bekleyenler) ↗</a>
+                  <a href="${esc(f.rejected?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🗑️ 4 - Ret Edilenler (İptal Arşivi) ↗</a>
+                </div>
+              `
+              : `<div class="empty-state" style="padding:30px 10px;">
+                  <div class="empty-icon">📁</div>
+                  <div>Google Drive bağlandığında 4 otomatik klasör linkiniz burada görünecek.</div>
+                </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    const startOAuth = async () => {
+      try {
+        const ret = encodeURIComponent(`${window.location.origin}${window.location.pathname}`);
+        const res = await apiFetch(`/api/v1/drive/connect-url?return_url=${ret}`);
+        window.location.href = res.auth_url;
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
+
+    body.querySelector("#btn-drive-connect")?.addEventListener("click", startOAuth);
+    body.querySelector("#btn-drive-reconnect")?.addEventListener("click", startOAuth);
+
+    body.querySelector("#btn-drive-disconnect")?.addEventListener("click", async () => {
+      if (!confirm("Google Drive bağlantısı kesilsin mi? (Drive'daki mevcut dosyalarınız silinmez.)")) return;
+      try {
+        await apiFetch("/api/v1/drive/disconnect", { method: "POST" });
+        toast("Google Drive bağlantısı kesildi.", "warning");
+        await refreshDrive();
+        onSchoolUpdated({ ...schoolSettings, drive_connected: false, drive_email: "" });
+        draw();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    body.querySelector("#btn-sync-local")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Drive'a aktarılıyor...";
+      try {
+        const res = await apiFetch("/api/v1/drive/sync-local", { method: "POST" });
+        toast(`☁️ ${res.migrated} belge başarıyla Google Drive'a aktarıldı!`, "success");
+        await refreshDrive();
+        draw();
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function renderExcelTab(body) {
+    const monthOpts = [`<option value="ALL">Tüm Aylar</option>`]
+      .concat((months || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`))
+      .join("");
+
+    body.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">📥 Excel'den Toplu Liste Yükle (.xlsx)</div></div>
+          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:14px;">
+            Mevcut Google E-Tablonuzu <strong>Dosya → İndir → Microsoft Excel (.xlsx)</strong> olarak indirip buraya yükleyebilirsiniz.
+            <strong>Toplu LİSTE</strong> ve <strong>Ayarlar</strong> sayfaları otomatik tanınır, mevcut kayıtlar mükerrer olmadan güncellenir.
+          </p>
+          <form id="excel-import-form">
+            <div class="form-group">
+              <input type="file" name="file" accept=".xlsx" class="input" required />
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="import_users" checked />
+                <span><strong>Ayarlar</strong> sayfasındaki kullanıcıları da içeri aktar</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="overwrite_status" />
+                <span>Mevcut öğrencilerin onay/ret durumlarını Excel'deki durumla değiştir</span>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">📥 Excel Dosyasını İçeri Aktar</button>
+          </form>
+          <div id="import-result" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><div class="card-title">📤 Raporlar & Onaylı Dekont Arşivi</div></div>
+          <div class="form-group">
+            <label class="form-label">Dönem / Ay Filtresi</label>
+            <select id="export-month" class="select">${monthOpts}</select>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px;">
+            <button type="button" class="btn btn-success" id="btn-export-excel">📊 Renkli Excel Raporu İndir (.xlsx)</button>
+            <button type="button" class="btn btn-primary" id="btn-export-zip">🗜️ Onaylı Dekontları ZIP İndir</button>
+          </div>
+          <hr style="margin:18px 0; border:none; border-top:1px solid var(--border);" />
+          <div class="card-header" style="margin-bottom:10px;"><div class="card-title">➕ Tekil Öğrenci Kaydı Ekle</div></div>
+          <form id="manual-record-form">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+              <input class="input" name="student_name" placeholder="Öğrenci Adı Soyadı" required />
+              <input class="input" name="business_name" placeholder="İşletme Adı" required />
+              <input class="input" name="month" placeholder="Ay (Örn: Aralık)" required />
+              <input class="input" name="expected_amount" type="number" step="0.01" placeholder="Ücret (TL)" required />
+              <input class="input" name="teacher_name" placeholder="Koordinatör Öğretmen" />
+              <input class="input" name="business_phone" placeholder="İşletme Tel (WhatsApp)" />
+            </div>
+            <button type="submit" class="btn btn-outline" style="margin-top:10px;">➕ Kaydı Ekle</button>
+          </form>
+        </div>
+      </div>
+    `;
+
+    body.querySelector("#excel-import-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const btn = form.querySelector('button[type="submit"]');
+      btn.disabled = true;
+      btn.textContent = "Aktarılıyor...";
+      try {
+        let res;
+        if (isCloudMode()) {
+          const parsed = await parseXlsxInBrowser(form.file.files[0], { importUsers: form.import_users.checked });
+          res = await apiFetch("/api/v1/admin/import-rows", {
+            method: "POST",
+            body: JSON.stringify({
+              records: parsed.records,
+              users: form.import_users.checked ? parsed.users : [],
+              overwrite_status: form.overwrite_status.checked,
+            }),
+          });
+        } else {
+          const fd = new FormData();
+          fd.append("file", form.file.files[0]);
+          fd.append("import_users", form.import_users.checked ? "true" : "false");
+          fd.append("overwrite_status", form.overwrite_status.checked ? "true" : "false");
+          res = await apiFetch("/api/v1/admin/import-excel", { method: "POST", body: fd });
+        }
+        body.querySelector("#import-result").innerHTML = `
+          <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:13px;">
+            ✅ Aktarım tamamlandı! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>.
+          </div>
+        `;
+        toast("Excel başarıyla içeri aktarıldı!", "success");
+        onDataChanged();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📥 Excel Dosyasını İçeri Aktar";
+      }
+    });
+
+    body.querySelector("#btn-export-excel").addEventListener("click", async () => {
+      const m = body.querySelector("#export-month").value;
+      try {
+        if (isCloudMode()) {
+          const data = await apiFetch(`/api/v1/records/?month=${encodeURIComponent(m)}`);
+          const rows = [["İŞLETME ADI", "Öğrenci ADI", "AY", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı"]];
+          for (const r of data.records || []) {
+            rows.push([r.business_name, r.student_name, r.month, r.expected_amount, r.teacher_name, r.status, r.admin_note, r.active_file_count]);
+          }
+          const csv = "\uFEFF" + rows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
+          const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+          const u = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = u;
+          a.download = `Dekont_Raporu_${user.school.code}.csv`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(u), 4000);
+          toast("Excel uyumlu CSV raporu indirildi!", "success");
+        } else {
+          await downloadFileWithAuth(`/api/v1/admin/export-excel?month=${encodeURIComponent(m)}`, "Dekont_Raporu.xlsx");
+          toast("Excel raporu indiriliyor...", "success");
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    body.querySelector("#btn-export-zip").addEventListener("click", async () => {
+      const m = body.querySelector("#export-month").value;
+      try {
+        await downloadFileWithAuth(`/api/v1/admin/export-zip?month=${encodeURIComponent(m)}&only_approved=true`, "Onayli_Dekontlar.zip");
+        toast("Onaylı dekont arşivi (ZIP) indiriliyor...", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    body.querySelector("#manual-record-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await apiFetch("/api/v1/records/", {
+          method: "POST",
+          body: JSON.stringify({
+            student_name: f.student_name.value,
+            business_name: f.business_name.value,
+            month: f.month.value,
+            expected_amount: parseFloat(f.expected_amount.value || "0"),
+            teacher_name: f.teacher_name.value,
+            business_phone: f.business_phone.value,
+          }),
+        });
+        toast("Yeni öğrenci kaydı eklendi!", "success");
+        f.reset();
+        onDataChanged();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  }
+
+  function renderUsersTab(body) {
+    body.innerHTML = `
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header" style="flex-wrap:wrap;">
+          <div class="card-title">👥 Okul Kullanıcıları (${usersList.length})</div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" id="btn-auto-teachers">⚡ Listeden Öğretmen Hesabı Üret</button>
+            <button class="btn btn-outline btn-sm" id="btn-auto-biz">⚡ Listeden İşletme Hesabı Üret</button>
+            <button class="btn btn-primary btn-sm" id="btn-add-user">➕ Yeni Kullanıcı</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Kullanıcı Adı</th>
+                <th>Ad Soyad / İlişkili İsim</th>
+                <th>Yetki</th>
+                <th>Telefon</th>
+                <th>Son Giriş</th>
+                <th style="text-align:right;">İşlem</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${usersList
+                .map(
+                  (u) => `<tr>
+                    <td><strong>${esc(u.username)}</strong></td>
+                    <td>${esc(u.full_name)} ${u.related_name && u.related_name !== u.full_name ? `<div style="font-size:11.5px; color:var(--text-muted);">Eşleşme: ${esc(u.related_name)}</div>` : ""}</td>
+                    <td><span class="badge badge-role">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
+                    <td>${esc(u.phone || "-")}</td>
+                    <td style="font-size:12px; color:var(--text-muted);">${esc(formatDate(u.last_login) || "Hiç girmedi")}</td>
+                    <td style="text-align:right; white-space:nowrap;">
+                      <button class="btn btn-outline btn-sm" data-reset-pass="${u.id}">🔑 Şifre</button>
+                      ${u.id !== user.id && u.role !== "SUPER_ADMIN" ? `<button class="btn btn-danger btn-sm" data-del-user="${u.id}">Sil</button>` : ""}
+                    </td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    body.querySelector("#btn-add-user").onclick = () => {
+      const box = openModal(`
+        <div class="card-header"><div class="card-title">➕ Yeni Kullanıcı Ekle</div><button class="btn btn-ghost btn-sm" id="cl-u">✕</button></div>
+        <form id="new-user-form">
+          <div class="form-group"><label class="form-label">Yetki Türü</label>
+            <select class="select" name="role">
+              <option value="OGRETMEN">Koordinatör Öğretmen</option>
+              <option value="ISLETME">İşletme</option>
+              <option value="IDARE">Okul İdaresi</option>
+            </select>
+          </div>
+          <div class="form-group"><label class="form-label">Kullanıcı Adı (Vergi No / TC / Kısa ad)</label><input class="input" name="username" required /></div>
+          <div class="form-group"><label class="form-label">Şifre</label><input class="input" name="password" value="1234" required /></div>
+          <div class="form-group"><label class="form-label">İlişkili İsim (Excel'deki Öğretmen veya İşletme adıyla birebir aynı)</label><input class="input" name="full_name" required /></div>
+          <div class="form-group"><label class="form-label">Telefon (Opsiyonel)</label><input class="input" name="phone" /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">Kaydet</button>
+        </form>
+      `);
+      box.querySelector("#cl-u").onclick = closeModal;
+      box.querySelector("#new-user-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          await apiFetch("/api/v1/admin/users", {
+            method: "POST",
+            body: JSON.stringify({
+              role: f.role.value,
+              username: f.username.value,
+              password: f.password.value,
+              full_name: f.full_name.value,
+              related_name: f.full_name.value,
+              phone: f.phone.value,
+            }),
+          });
+          toast("Kullanıcı oluşturuldu!", "success");
+          closeModal();
+          await refreshUsers();
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    };
+
+    const runAutoGen = async (targetRole) => {
+      try {
+        const res = await apiFetch("/api/v1/admin/users/auto-generate", {
+          method: "POST",
+          body: JSON.stringify({ target_role: targetRole, default_password: "1234" }),
+        });
+        toast(`${res.created_count} yeni hesap otomatik oluşturuldu!`, "success");
+        await refreshUsers();
+        draw();
+        if (res.created?.length) {
+          const box = openModal(`
+            <div class="card-header"><div class="card-title">✅ Oluşturulan Giriş Bilgileri (${res.created_count})</div><button class="btn btn-ghost btn-sm" id="cl-ag">✕</button></div>
+            <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Okul Kodu: <strong>${esc(user.school.code)}</strong></p>
+            <div class="table-wrap" style="max-height:380px; overflow-y:auto;">
+              <table class="data-table">
+                <thead><tr><th>İsim</th><th>Kullanıcı Adı</th><th>İlk Şifre</th></tr></thead>
+                <tbody>${res.created.map((c) => `<tr><td>${esc(c.name)}</td><td><code>${esc(c.username)}</code></td><td><code>${esc(c.password)}</code></td></tr>`).join("")}</tbody>
+              </table>
+            </div>
+          `, { wide: true });
+          box.querySelector("#cl-ag").onclick = closeModal;
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
+
+    body.querySelector("#btn-auto-teachers").onclick = () => runAutoGen("OGRETMEN");
+    body.querySelector("#btn-auto-biz").onclick = () => runAutoGen("ISLETME");
+
+    body.querySelectorAll("[data-reset-pass]").forEach((btn) => {
+      btn.onclick = () => {
+        const uid = btn.dataset.resetPass;
+        const box = openModal(`
+          <div class="card-header"><div class="card-title">🔑 Şifre Güncelle</div><button class="btn btn-ghost btn-sm" id="cl-p">✕</button></div>
+          <form id="rp-form">
+            <div class="form-group"><label class="form-label">Yeni Şifre</label><input class="input" name="password" required minlength="3" /></div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">Şifreyi Güncelle</button>
+          </form>
+        `);
+        box.querySelector("#cl-p").onclick = closeModal;
+        box.querySelector("#rp-form").onsubmit = async (e) => {
+          e.preventDefault();
+          try {
+            await apiFetch(`/api/v1/admin/users/${uid}`, {
+              method: "PUT",
+              body: JSON.stringify({ password: e.target.password.value }),
+            });
+            toast("Şifre güncellendi!", "success");
+            closeModal();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      };
+    });
+
+    body.querySelectorAll("[data-del-user]").forEach((btn) => {
+      btn.onclick = async () => {
+        if (!confirm("Bu kullanıcı silinsin mi?")) return;
+        try {
+          await apiFetch(`/api/v1/admin/users/${btn.dataset.delUser}`, { method: "DELETE" });
+          toast("Kullanıcı silindi", "success");
+          await refreshUsers();
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    });
+  }
+
+  function renderSettingsTab(body) {
+    body.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">⚙️ Okul Ayarları (${esc(schoolSettings.code)})</div></div>
+          <form id="school-settings-form">
+            <div class="form-group"><label class="form-label">Okul Adı</label><input class="input" name="name" value="${esc(schoolSettings.name)}" required /></div>
+            <div class="form-group"><label class="form-label">İl / İlçe</label><input class="input" name="city" value="${esc(schoolSettings.city || "")}" /></div>
+            <div class="form-group"><label class="form-label">Varsayılan Aktif Ay</label><input class="input" name="active_month" value="${esc(schoolSettings.active_month || "")}" placeholder="Örn: Aralık" /></div>
+            <div class="form-group">
+              <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
+              <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>
+              <span style="font-size:11.5px; color:var(--text-muted);">Değişkenler: {ogrenci}, {isletme}, {ay}, {ucret}, {not}</span>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Maaş Ödeme Gün Aralığı (Otomatik Kontrol — Takip Eden Ay)</label>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <input class="input" type="number" min="1" max="28" name="pay_day_start" value="${esc(schoolSettings.pay_day_start ?? 1)}" placeholder="Başlangıç (1)" />
+                <input class="input" type="number" min="1" max="31" name="pay_day_end" value="${esc(schoolSettings.pay_day_end ?? 8)}" placeholder="Bitiş (8)" />
+              </div>
+              <span style="font-size:11.5px; color:var(--text-muted);">Örn: 1 - 8 → Kasım maaşı 1-8 Aralık arasında yattıysa dönem kontrolünden geçer.</span>
+            </div>
+            <div style="margin-bottom:12px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700;">
+                <input type="checkbox" name="auto_approve_enabled" ${schoolSettings.auto_approve_enabled ? "checked" : ""} />
+                <span>🤖 Yükleme Anında Otomatik Onay (4/4 geçen PDF dekontları anında Onaylandı yap)</span>
+              </label>
+            </div>
+            <div style="margin-bottom:16px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:700;">
+                <input type="checkbox" name="submission_open" ${schoolSettings.submission_open ? "checked" : ""} />
+                <span>Dekont Yükleme Sistemi AÇIK (Kapatılırsa öğretmen ve işletmeler yükleme yapamaz)</span>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">💾 Ayarları Kaydet</button>
+          </form>
+        </div>
+
+        <div class="card" style="text-align:center;">
+          <div class="card-header"><div class="card-title">📱 Öğretmen & İşletme Hızlı Mobil Erişim (QR)</div></div>
+          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:14px;">
+            Telefon kamerasından bu QR kodu okutarak doğrudan okulunuza bağlanın ve tarayıcıdan <strong>"Ana Ekrana Ekle"</strong> diyerek uygulama gibi kurun (Android'de WhatsApp Paylaş menüsüne otomatik eklenir).
+          </p>
+          <div id="qr-img-box" style="margin:12px auto; min-height:200px; display:flex; align-items:center; justify-content:center;">QR yükleniyor...</div>
+          ${netInfo ? `<div style="background:var(--surface-alt); padding:10px; border-radius:8px; font-size:13px; word-break:break-all;"><code>${esc(netInfo.share_url)}</code></div>` : ""}
+        </div>
+      </div>
+    `;
+
+    body.querySelector("#school-settings-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        const res = await apiFetch("/api/v1/admin/school", {
+          method: "PUT",
+          body: JSON.stringify({
+            name: f.name.value,
+            city: f.city.value,
+            active_month: f.active_month.value,
+            whatsapp_template: f.whatsapp_template.value,
+            submission_open: f.submission_open.checked,
+            auto_approve_enabled: f.auto_approve_enabled.checked,
+            pay_day_start: Number(f.pay_day_start.value || 1),
+            pay_day_end: Number(f.pay_day_end.value || 8),
+          }),
+        });
+        schoolSettings = res.school;
+        onSchoolUpdated(res.school);
+        toast("Okul ayarları kaydedildi!", "success");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
+
+    if (isCloudMode()) {
+      const qrBox = body.querySelector("#qr-img-box");
+      if (qrBox && netInfo?.share_url) {
+        qrBox.innerHTML = `
+          <div style="display:flex; flex-direction:column; gap:10px; align-items:center; width:100%;">
+            <div style="font-size:48px;">📱</div>
+            <p style="font-size:13px; color:var(--text-muted); max-width:340px;">
+              Aşağıdaki linki öğretmenlere ve işletmelere WhatsApp'tan gönderebilirsiniz. Linki açınca okul kodunuz otomatik dolu gelir!
+            </p>
+            <button type="button" class="btn btn-primary" id="btn-copy-share-url">📋 Okul Giriş Linkini Kopyala</button>
+          </div>
+        `;
+        qrBox.querySelector("#btn-copy-share-url")?.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(netInfo.share_url);
+            toast("Okul giriş linki panoya kopyalandı!", "success");
+          } catch (_) {
+            toast(netInfo.share_url, "info");
+          }
+        });
+      }
+    } else {
+      fetchAuthorizedBlobUrl("/api/v1/admin/network-qr")
+        .then((url) => {
+          const qrBox = body.querySelector("#qr-img-box");
+          if (qrBox) qrBox.innerHTML = `<img src="${url}" alt="QR Kod" style="width:210px; height:210px; border-radius:10px; border:1px solid var(--border);" />`;
+        })
+        .catch(() => {});
+    }
+  }
+
+  function renderSchoolsTab(body) {
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-header"><div class="card-title">🌐 Platformdaki Tüm Okullar (SaaS)</div></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead><tr><th>Okul Kodu</th><th>Okul Adı</th><th>Şehir</th><th>Durum</th><th>Kayıt</th><th>Kullanıcı</th></tr></thead>
+            <tbody>
+              ${schoolsAll
+                .map(
+                  (s) => `<tr>
+                    <td><code>${esc(s.code)}</code></td>
+                    <td><strong>${esc(s.name)}</strong></td>
+                    <td>${esc(s.city || "-")}</td>
+                    <td>${s.submission_open ? `<span class="badge badge-ONAYLANDI">AÇIK</span>` : `<span class="badge badge-RET">KAPALI</span>`}</td>
+                    <td>${s.records_count}</td>
+                    <td>${s.users_count}</td>
+                  </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  await refreshSettings();
+  if (subTab === "drive") await refreshDrive();
+  draw();
+}
