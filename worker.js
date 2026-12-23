@@ -425,6 +425,10 @@ export default {
         return jsonResp({ status: "ok", version: "2.1.0-cloud" }, 200, request, env);
       }
 
+      if (!path.startsWith("/api/") && env.ASSETS) {
+        return env.ASSETS.fetch(request);
+      }
+
       await ensureDemoSeed(env);
 
       // ----- PUBLIC AUTH -----
