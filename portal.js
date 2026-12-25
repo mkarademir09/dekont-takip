@@ -151,14 +151,14 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
 
     const box = openModal(`
       <div class="card-header">
-        <div class="card-title">📤 Listeyi WhatsApp'ta Paylaş (${list.length} öğrenci)</div>
+        <div class="card-title">📤 Listeyi Paylaş (${list.length} öğrenci)</div>
         <button class="btn btn-ghost btn-sm" id="sl-close">✕</button>
       </div>
-      <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Aşağıdaki liste WhatsApp gruplarına uygun tablo formatında hazırlandı. İsterseniz metni düzenleyip doğrudan paylaşabilirsiniz.</p>
+      <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Aşağıdaki liste gruplarda paylaşmaya uygun tablo formatında hazırlandı. İsterseniz metni düzenleyip doğrudan paylaşabilirsiniz.</p>
       <textarea id="sl-textarea" class="textarea" rows="13" style="font-family:monospace; font-size:12px;">${esc(fullText)}</textarea>
       <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px; flex-wrap:wrap;">
         <button type="button" class="btn btn-outline" id="sl-copy">📋 Metni Kopyala</button>
-        <button type="button" class="btn btn-whatsapp" id="sl-wa">💬 WhatsApp'ta Paylaş</button>
+        <button type="button" class="btn btn-whatsapp" id="sl-wa">📤 Paylaş</button>
       </div>
     `, { wide: true });
 
@@ -433,7 +433,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               <input class="input" id="portal-search" type="search" placeholder="🔍 Öğrenci veya işletme ara..." value="${esc(state.q)}" />
               <select class="select" id="portal-month">${monthOpts}</select>
               ${user.role !== "ISLETME" ? `<select class="select" id="portal-biz">${bizOpts}</select>` : ""}
-              <button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi WhatsApp'ta Paylaş</button>
+              <button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi Paylaş</button>
             </div>
           </div>
 
