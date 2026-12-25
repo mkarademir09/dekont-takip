@@ -366,20 +366,23 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     container.innerHTML = `
       <div class="portal-shell">
         <header class="portal-header">
-          <div style="display:flex; align-items:center; gap:12px;">
-            <img src="./icon.svg" alt="" style="width:36px; height:36px; border-radius:8px;" />
-            <div>
-              <div style="font-weight:800; font-size:15px;">${esc(user.school?.name || "Dekont Takip Pro")}</div>
-              <div style="font-size:12px; color:#94a3b8;">${esc(user.full_name)} • ${esc(ROLE_LABELS[user.role] || user.role)}</div>
+          <div class="portal-header-top">
+            <div class="portal-brand">
+              <img src="./icon.svg" alt="" class="portal-logo" />
+              <div class="portal-school-name">${esc(user.school?.name || "Dekont Takip Pro")}</div>
+            </div>
+            <div class="portal-actions">
+              <button class="btn btn-outline btn-sm portal-notif-btn" id="portal-notifs" title="Bildirimler">
+                <span>🔔</span><span class="portal-btn-label"> Bildirimler</span>
+                <span id="portal-notif-badge" class="portal-notif-badge" style="display:${state.unreadCount > 0 ? "inline-flex" : "none"};">${state.unreadCount}</span>
+              </button>
+              <button class="btn btn-outline btn-sm portal-icon-btn" id="portal-refresh" title="Yenile">🔄</button>
+              <button class="btn btn-danger btn-sm" id="portal-logout">Çıkış</button>
             </div>
           </div>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <button class="btn btn-outline btn-sm" id="portal-notifs" style="position:relative; background:rgba(255,255,255,0.1); color:#fff; border-color:rgba(255,255,255,0.2);">
-              🔔 Bildirimler
-              <span id="portal-notif-badge" style="display:${state.unreadCount > 0 ? "inline-flex" : "none"}; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:#ef4444; color:#fff; font-size:11px; font-weight:800; margin-left:4px;">${state.unreadCount}</span>
-            </button>
-            <button class="btn btn-outline btn-sm" id="portal-refresh" style="background:rgba(255,255,255,0.1); color:#fff; border-color:rgba(255,255,255,0.2);">🔄</button>
-            <button class="btn btn-danger btn-sm" id="portal-logout">Çıkış</button>
+          <div class="portal-identity-bar">
+            <span class="portal-identity-name">${user.role === "ISLETME" ? "🏢" : "👨‍🏫"} ${esc(user.full_name)}</span>
+            <span class="portal-role-pill">${esc(ROLE_LABELS[user.role] || user.role)}</span>
           </div>
         </header>
 
