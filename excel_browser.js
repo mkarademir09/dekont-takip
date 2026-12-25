@@ -6,8 +6,9 @@ import { parseTurkishAmount } from "./pdf_verify_browser.js";
 function norm(s) {
   return String(s ?? "")
     .trim()
+    .replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i")
     .toLowerCase()
-    .replace(/İ/g, "i").replace(/ı/g, "i")
+    .replace(/\u0307/g, "")
     .replace(/ğ/g, "g").replace(/ü/g, "u")
     .replace(/ş/g, "s").replace(/ö/g, "o").replace(/ç/g, "c")
     .replace(/\s+/g, " ");
