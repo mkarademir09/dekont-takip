@@ -237,12 +237,18 @@ export async function renderManagement(container, { user, months, initialTab = "
           <div class="card-header" style="margin-bottom:10px;"><div class="card-title">📢 Öğretmen ve İşletmelere Duyuru / Bildirim Gönder</div></div>
           <form id="broadcast-form">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
-              <input class="input" name="title" placeholder="Başlık (Örn: Aralık Dekontları Başladı)" required />
-              <select class="select" name="target_role">
-                <option value="ALL">Tüm Öğretmen ve İşletmeler</option>
-                <option value="OGRETMEN">Sadece Öğretmenler</option>
-                <option value="ISLETME">Sadece İşletmeler</option>
-                <option value="ALL_INC_ADMIN">Herkes (İdare dahil)</option>
+              <select class="select" name="target_role" style="grid-column:1 / -1;">
+                <option value="ALL">📢 Herkes (Tüm Öğretmen ve İşletmeler)</option>
+                <option value="OGRETMEN">👨‍🏫 Tüm Öğretmenler</option>
+                <option value="ISLETME">🏢 Tüm İşletmeler</option>
+                <option value="UNSUBMITTED_ALL">⚠️ Dekont Yüklemeyenler — İşletme & Öğretmen (Bekliyor / Eksik / Ret)</option>
+                <option value="UNSUBMITTED_ISLETME">⚠️ Sadece Dekont Yüklemeyen İşletmeler (Bekliyor / Eksik / Ret)</option>
+                <option value="UNSUBMITTED_OGRETMEN">⚠️ Dekont Yüklemeyen Öğrencisi Olan Öğretmenler</option>
+                <option value="ALL_INC_ADMIN">👥 Herkes (İdare dahil)</option>
+              </select>
+              <input class="input" name="title" placeholder="Başlık (Örn: Dekont Hatırlatması)" required />
+              <select class="select" name="month" title="Dekont yüklemeyenler filtresi için ay seçimi">
+                ${monthOpts}
               </select>
             </div>
             <textarea class="textarea" name="message" rows="2" placeholder="Duyuru mesajınızı yazın..." required></textarea>
@@ -389,6 +395,7 @@ export async function renderManagement(container, { user, months, initialTab = "
             title: f.title.value,
             message: f.message.value,
             target_role: f.target_role.value,
+            month: f.month ? f.month.value : "ALL",
           }),
         });
         toast(

@@ -500,17 +500,26 @@ async function ensureSchemaUpgrades(env) {
   _schemaChecked = true;
 }
 
+function trNormKey(s) {
+  return String(s || "")
+    .trim()
+    .replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i")
+    .toLowerCase()
+    .replace(/\u0307/g, "")
+    .replace(/\s+/g, " ");
+}
+
 async function createNotificationsForRecord(env, schoolId, rec, title, message, kind = "info") {
   try {
     const users = (await env.DB.prepare(
-      "SELECT id, role, related_name FROM users WHERE school_id=? AND is_active=1 AND role IN ('OGRETMEN','ISLETME')"
+      "SELECT id, role, related_name, full_name FROM users WHERE school_id=? AND is_active=1 AND role IN ('OGRETMEN','ISLETME')"
     ).bind(schoolId).all()).results || [];
     const stmts = [];
     const targetUserIds = [];
-    const tNorm = String(rec.teacher_name || "").trim().toLowerCase();
-    const bNorm = String(rec.business_name || "").trim().toLowerCase();
+    const tNorm = trNormKey(rec.teacher_name);
+    const bNorm = trNormKey(rec.business_name);
     for (const u of users) {
-      const rNorm = String(u.related_name || "").trim().toLowerCase();
+      const rNorm = trNormKey(u.related_name || u.full_name);
       if ((u.role === "OGRETMEN" && tNorm && rNorm === tNorm) || (u.role === "ISLETME" && bNorm && rNorm === bNorm)) {
         targetUserIds.push(u.id);
         stmts.push(
@@ -521,25 +530,59 @@ async function createNotificationsForRecord(env, schoolId, rec, title, message, 
     }
     if (stmts.length) await env.DB.batch(stmts);
     if (targetUserIds.length) {
-      await sendWebPushToUsers(env, schoolId, targetUserIds, {
+      return await sendWebPushToUsers(env, schoolId, targetUserIds, {
         title,
         body: message,
-        tag: `dekont-rec-${rec.id}`,
+        tag: `dekont-rec-${rec.id}-${Date.now()}`,
         url: "/",
       });
     }
   } catch {}
+  return { total_devices: 0, delivered: 0, failed: 0 };
 }
 
-async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info") {
-  const roleFilter =
-    targetRole === "ALL_INC_ADMIN"
-      ? ""
-      : targetRole && targetRole !== "ALL"
-      ? "AND role=?"
-      : "AND role IN ('OGRETMEN','ISLETME')";
-  const binds = targetRole && targetRole !== "ALL" && targetRole !== "ALL_INC_ADMIN" ? [schoolId, targetRole] : [schoolId];
-  const users = (await env.DB.prepare(`SELECT id, role FROM users WHERE school_id=? AND is_active=1 ${roleFilter}`).bind(...binds).all()).results || [];
+async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info", monthFilter = "ALL") {
+  let users = [];
+  let unsubmittedRecordsCount = 0;
+
+  if (targetRole === "UNSUBMITTED_ALL" || targetRole === "UNSUBMITTED_ISLETME" || targetRole === "UNSUBMITTED_OGRETMEN") {
+    let recSql = "SELECT business_name, teacher_name FROM receipt_records WHERE school_id=? AND status IN ('BEKLIYOR','EKSIK','RET')";
+    const recBinds = [schoolId];
+    if (monthFilter && monthFilter !== "ALL") {
+      recSql += " AND month=?";
+      recBinds.push(monthFilter);
+    }
+    const pendRecs = (await env.DB.prepare(recSql).bind(...recBinds).all()).results || [];
+    unsubmittedRecordsCount = pendRecs.length;
+
+    const bizSet = new Set(pendRecs.map((r) => trNormKey(r.business_name)).filter(Boolean));
+    const tchSet = new Set(pendRecs.map((r) => trNormKey(r.teacher_name)).filter(Boolean));
+
+    const allUsers = (await env.DB.prepare(
+      "SELECT id, role, related_name, full_name FROM users WHERE school_id=? AND is_active=1 AND role IN ('OGRETMEN','ISLETME')"
+    ).bind(schoolId).all()).results || [];
+
+    users = allUsers.filter((u) => {
+      const k = trNormKey(u.related_name || u.full_name);
+      if (u.role === "ISLETME" && (targetRole === "UNSUBMITTED_ALL" || targetRole === "UNSUBMITTED_ISLETME")) {
+        return bizSet.has(k);
+      }
+      if (u.role === "OGRETMEN" && (targetRole === "UNSUBMITTED_ALL" || targetRole === "UNSUBMITTED_OGRETMEN")) {
+        return tchSet.has(k);
+      }
+      return false;
+    });
+  } else {
+    const roleFilter =
+      targetRole === "ALL_INC_ADMIN"
+        ? ""
+        : targetRole && targetRole !== "ALL"
+        ? "AND role=?"
+        : "AND role IN ('OGRETMEN','ISLETME')";
+    const binds = targetRole && targetRole !== "ALL" && targetRole !== "ALL_INC_ADMIN" ? [schoolId, targetRole] : [schoolId];
+    users = (await env.DB.prepare(`SELECT id, role FROM users WHERE school_id=? AND is_active=1 ${roleFilter}`).bind(...binds).all()).results || [];
+  }
+
   const stmts = users.map((u) =>
     env.DB.prepare("INSERT INTO notifications (school_id, target_user_id, target_role, title, message, kind) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(schoolId, u.id, u.role, title, message, kind)
@@ -553,7 +596,7 @@ async function broadcastSchoolNotification(env, schoolId, targetRole, title, mes
     tag: `dekont-broadcast-${Date.now()}`,
     url: "/",
   });
-  return { count: users.length, push: pushRes };
+  return { count: users.length, unsubmitted_records_count: unsubmittedRecordsCount, push: pushRes };
 }
 
 async function deleteDriveFile(env, school, driveFileId) {
@@ -992,10 +1035,16 @@ export default {
         const title = String(b.title || "Okul İdaresi Duyurusu").trim();
         const message = String(b.message || "").trim();
         if (!message) return jsonResp({ detail: "Duyuru mesajı boş olamaz." }, 400, request, env);
-        const bRes = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info");
+        const bRes = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info", b.month || "ALL");
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BROADCAST', ?)")
           .bind(school.id, user.full_name, user.role, `${bRes.count} kullanıcıya duyuru gönderildi (${bRes.push.delivered} telefon push): ${title}`).run();
-        return jsonResp({ status: "ok", sent_count: bRes.count, push_delivered: bRes.push.delivered, push_devices: bRes.push.total_devices }, 200, request, env);
+        return jsonResp({
+          status: "ok",
+          sent_count: bRes.count,
+          unsubmitted_records_count: bRes.unsubmitted_records_count,
+          push_delivered: bRes.push.delivered,
+          push_devices: bRes.push.total_devices,
+        }, 200, request, env);
       }
 
       // ----- WEB PUSH (RFC 8291 + VAPID) -----
@@ -1213,6 +1262,7 @@ export default {
           await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE record_id=? AND file_status!='REJECTED'").bind(recId).run();
           await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by='Otomatik Kontrol (4/4)', reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?").bind(recId).run();
           await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'AUTO_APPROVE', ?)").bind(school.id, recId, user.full_name, user.role, `Yükleme anında 4/4 otomatik onaylandı: ${uploadedNames.join(", ")}`).run();
+          await createNotificationsForRecord(env, school.id, rec, "✅ Dekont Otomatik Onaylandı", `${rec.student_name} (${rec.month}) dekontu 4/4 kontrolden geçerek anında onaylandı.`, "success");
         } else {
           const oldNote = (rec.admin_note || "").trim();
           const newNote = oldNote && !oldNote.includes("(Yeni belge eklendi)") ? `${oldNote} (Yeni belge eklendi)` : oldNote;
