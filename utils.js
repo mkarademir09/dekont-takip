@@ -68,7 +68,7 @@ export function toast(message, type = "info") {
   }, 3400);
 }
 
-export function openModal(html, { wide = false } = {}) {
+export function openModal(html, { wide = false, locked = false } = {}) {
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal-backdrop" id="active-modal-backdrop">
@@ -78,9 +78,11 @@ export function openModal(html, { wide = false } = {}) {
     </div>
   `;
   const backdrop = document.getElementById("active-modal-backdrop");
-  backdrop.addEventListener("click", (e) => {
-    if (e.target === backdrop) closeModal();
-  });
+  if (!locked) {
+    backdrop.addEventListener("click", (e) => {
+      if (e.target === backdrop) closeModal();
+    });
+  }
   return root.querySelector(".modal-box");
 }
 

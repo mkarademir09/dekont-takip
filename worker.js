@@ -153,6 +153,7 @@ function serializeUser(u, s) {
     related_name: u.related_name,
     role: u.role,
     phone: u.phone || "",
+    must_change_password: Boolean(u.must_change_password),
     school: serializeSchool(s),
     ads: { enabled: false, show_for_roles: ["OGRETMEN", "ISLETME"] },
     app_version: "2.1.0-cloud",
@@ -347,6 +348,9 @@ async function ensureSchemaUpgrades(env) {
   } catch {}
   try {
     await env.DB.prepare("ALTER TABLE schools ADD COLUMN drive_sheet_file_id TEXT NOT NULL DEFAULT ''").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0").run();
   } catch {}
   _schemaChecked = true;
 }
@@ -714,6 +718,28 @@ export default {
 
       if (path === "/api/v1/auth/me" && method === "GET") {
         return jsonResp(serializeUser(user, school), 200, request, env);
+      }
+
+      if (path === "/api/v1/auth/change-password" && method === "POST") {
+        const b = await request.json();
+        const newPass = String(b.new_password || "").trim();
+        if (newPass.length < 4) {
+          return jsonResp({ detail: "Yeni şifre en az 4 karakter olmalıdır." }, 400, request, env);
+        }
+        if (user.must_change_password) {
+          if (newPass === "123456") {
+            return jsonResp({ detail: "Lütfen başlangıç şifresi (123456) dışında yeni bir şifre belirleyin." }, 400, request, env);
+          }
+        } else {
+          const curPass = String(b.current_password || "");
+          if (!(await verifyPassword(curPass, user.password_hash))) {
+            return jsonResp({ detail: "Mevcut şifreniz hatalı." }, 400, request, env);
+          }
+        }
+        const ph = await hashPassword(newPass);
+        await env.DB.prepare("UPDATE users SET password_hash=?, must_change_password=0 WHERE id=?").bind(ph, user.id).run();
+        const updatedUser = await env.DB.prepare("SELECT * FROM users WHERE id=?").bind(user.id).first();
+        return jsonResp({ status: "ok", message: "Şifreniz başarıyla güncellendi.", user: serializeUser(updatedUser, school) }, 200, request, env);
       }
 
       // ----- DRIVE ROUTES -----
@@ -1288,29 +1314,75 @@ export default {
 
       if (path === "/api/v1/admin/users" && method === "GET") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
-        const rows = (await env.DB.prepare("SELECT id, username, full_name, related_name, role, phone, is_active, last_login FROM users WHERE school_id=? ORDER BY role ASC, full_name ASC").bind(school.id).all()).results || [];
-        return jsonResp({ users: rows.map((u) => ({ ...u, is_active: Boolean(u.is_active) })) }, 200, request, env);
+        const rows = (await env.DB.prepare("SELECT id, username, full_name, related_name, role, phone, is_active, must_change_password, last_login FROM users WHERE school_id=? ORDER BY role ASC, full_name ASC").bind(school.id).all()).results || [];
+        return jsonResp({ users: rows.map((u) => ({ ...u, is_active: Boolean(u.is_active), must_change_password: Boolean(u.must_change_password) })) }, 200, request, env);
       }
 
       if (path === "/api/v1/admin/users" && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const b = await request.json();
-        const dup = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?)").bind(school.id, b.username.trim()).first();
+        const uname = String(b.username || "").trim();
+        if (!uname) return jsonResp({ detail: "Kullanıcı adı zorunludur." }, 400, request, env);
+        const dup = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?)").bind(school.id, uname).first();
         if (dup) return jsonResp({ detail: "Bu kullanıcı adı zaten mevcut." }, 409, request, env);
-        const ph = await hashPassword(b.password);
-        const r = await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, phone) VALUES (?, ?, ?, ?, ?, ?, ?)")
-          .bind(school.id, b.username.trim(), ph, b.full_name.trim(), (b.related_name || b.full_name).trim(), b.role, (b.phone || "").trim()).run();
+        const pwd = String(b.password || "123456").trim() || "123456";
+        const mustChange = b.must_change_password === false ? 0 : 1;
+        const ph = await hashPassword(pwd);
+        const r = await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, phone, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+          .bind(school.id, uname, ph, String(b.full_name || uname).trim(), String(b.related_name || b.full_name || uname).trim(), b.role || "OGRETMEN", String(b.phone || "").trim(), mustChange).run();
         return jsonResp({ status: "ok", id: r.meta.last_row_id }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/users/reset-all-passwords" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json().catch(() => ({}));
+        const defPwd = String(b.password || "123456").trim() || "123456";
+        const ph = await hashPassword(defPwd);
+        const r = await env.DB.prepare(
+          "UPDATE users SET password_hash=?, must_change_password=1 WHERE school_id=? AND id!=? AND role!='SUPER_ADMIN'"
+        ).bind(ph, school.id, user.id).run();
+        return jsonResp({ status: "ok", reset_count: Number(r.meta?.changes || 0), default_password: defPwd }, 200, request, env);
+      }
+
+      const resetUserMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)\/reset-password$/);
+      if (resetUserMatch && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const targetId = Number(resetUserMatch[1]);
+        const b = await request.json().catch(() => ({}));
+        const defPwd = String(b.password || "123456").trim() || "123456";
+        const ph = await hashPassword(defPwd);
+        await env.DB.prepare("UPDATE users SET password_hash=?, must_change_password=1 WHERE id=? AND school_id=?")
+          .bind(ph, targetId, school.id).run();
+        return jsonResp({ status: "ok", default_password: defPwd }, 200, request, env);
       }
 
       const userIdMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)$/);
       if (userIdMatch && method === "PUT") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const targetId = Number(userIdMatch[1]);
+        const existingU = await env.DB.prepare("SELECT * FROM users WHERE id=? AND school_id=?").bind(targetId, school.id).first();
+        if (!existingU) return jsonResp({ detail: "Kullanıcı bulunamadı." }, 404, request, env);
         const b = await request.json();
-        if (b.password) {
-          const ph = await hashPassword(b.password);
-          await env.DB.prepare("UPDATE users SET password_hash=? WHERE id=? AND school_id=?").bind(ph, Number(userIdMatch[1]), school.id).run();
+        const nextUsername = b.username ? String(b.username).trim() : existingU.username;
+        if (nextUsername.toLowerCase() !== existingU.username.toLowerCase()) {
+          const dup = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?) AND id!=?").bind(school.id, nextUsername, targetId).first();
+          if (dup) return jsonResp({ detail: "Bu kullanıcı adı başka bir hesapta kullanılıyor." }, 409, request, env);
         }
+        const nextFull = b.full_name !== undefined ? String(b.full_name).trim() : existingU.full_name;
+        const nextRel = b.related_name !== undefined ? String(b.related_name).trim() : existingU.related_name;
+        const nextRole = b.role && existingU.role !== "SUPER_ADMIN" ? String(b.role) : existingU.role;
+        const nextPhone = b.phone !== undefined ? String(b.phone).trim() : (existingU.phone || "");
+        let nextHash = existingU.password_hash;
+        let nextMust = existingU.must_change_password ? 1 : 0;
+        if (b.password && String(b.password).trim()) {
+          nextHash = await hashPassword(String(b.password).trim());
+          nextMust = b.must_change_password === false ? 0 : 1;
+        } else if (typeof b.must_change_password === "boolean") {
+          nextMust = b.must_change_password ? 1 : 0;
+        }
+        await env.DB.prepare(
+          "UPDATE users SET username=?, full_name=?, related_name=?, role=?, phone=?, password_hash=?, must_change_password=? WHERE id=? AND school_id=?"
+        ).bind(nextUsername, nextFull, nextRel, nextRole, nextPhone, nextHash, nextMust, targetId, school.id).run();
         return jsonResp({ status: "ok" }, 200, request, env);
       }
 
@@ -1329,7 +1401,7 @@ export default {
         const existing = (await env.DB.prepare("SELECT username, related_name, role FROM users WHERE school_id=?").bind(school.id).all()).results || [];
         const exRel = new Set(existing.map((u) => `${u.role}|${u.related_name.toLowerCase()}`));
         const exU = new Set(existing.map((u) => u.username.toLowerCase()));
-        const pwd = b.default_password || "1234";
+        const pwd = String(b.default_password || "123456").trim() || "123456";
         const ph = await hashPassword(pwd);
         const created = [];
         for (const name of names.sort()) {
@@ -1337,7 +1409,7 @@ export default {
           let base = slugUsername(name), uname = base, c = 2;
           while (exU.has(uname.toLowerCase())) { uname = `${base}${c++}`; }
           exU.add(uname.toLowerCase());
-          await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
+          await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, ?, 1)")
             .bind(school.id, uname, ph, name, name, b.target_role).run();
           created.push({ name, username: uname, password: pwd, role: b.target_role });
         }
@@ -1391,13 +1463,16 @@ export default {
 
         if (usersIn.length) {
           const exU = new Set(((await env.DB.prepare("SELECT LOWER(username) as u FROM users WHERE school_id=?").bind(school.id).all()).results || []).map((x) => x.u));
+          const useDefPwd = b.use_default_password !== false;
+          const forceChange = b.force_password_change === false ? 0 : 1;
+          const defHash = useDefPwd ? await hashPassword("123456") : null;
           const uStmts = [];
           for (const u of usersIn) {
-            if (!u.username || !u.password || exU.has(u.username.toLowerCase())) continue;
-            const ph = await hashPassword(String(u.password));
+            if (!u.username || exU.has(u.username.toLowerCase())) continue;
+            const ph = useDefPwd ? defHash : await hashPassword(String(u.password || "123456"));
             uStmts.push(
-              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role) VALUES (?, ?, ?, ?, ?, ?)")
-                .bind(school.id, u.username, ph, u.full_name || u.username, u.related_name || u.full_name || u.username, u.role || "OGRETMEN")
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?)")
+                .bind(school.id, u.username, ph, u.full_name || u.username, u.related_name || u.full_name || u.username, u.role || "OGRETMEN", forceChange)
             );
             exU.add(u.username.toLowerCase());
             createdUsers++;
@@ -1428,6 +1503,39 @@ export default {
           "SELECT s.*, (SELECT COUNT(*) FROM receipt_records r WHERE r.school_id=s.id) as records_count, (SELECT COUNT(*) FROM users u WHERE u.school_id=s.id) as users_count FROM schools s ORDER BY s.created_at DESC"
         ).all()).results || [];
         return jsonResp({ schools: rows.map((s) => ({ ...serializeSchool(s), records_count: s.records_count, users_count: s.users_count })) }, 200, request, env);
+      }
+
+      const bootSchoolMatch = path.match(/^\/api\/v1\/admin\/schools\/(\d+)\/bootstrap-reset$/);
+      if (bootSchoolMatch && method === "POST") {
+        if (user.role !== "SUPER_ADMIN") return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const targetSchoolId = Number(bootSchoolMatch[1]);
+        const targetSchool = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(targetSchoolId).first();
+        if (!targetSchool) return jsonResp({ detail: "Okul bulunamadı." }, 404, request, env);
+        const b = await request.json().catch(() => ({}));
+        const defPwd = String(b.default_password || "123456").trim() || "123456";
+        const defHash = await hashPassword(defPwd);
+        const rReset = await env.DB.prepare(
+          "UPDATE users SET password_hash=?, must_change_password=1 WHERE school_id=? AND role!='SUPER_ADMIN'"
+        ).bind(defHash, targetSchoolId).run();
+
+        let adminUsername = "";
+        if (b.admin_username && b.admin_password) {
+          adminUsername = String(b.admin_username).trim();
+          const admHash = await hashPassword(String(b.admin_password).trim());
+          const admFull = String(b.admin_full_name || "Okul İdaresi").trim();
+          const exAdm = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?)").bind(targetSchoolId, adminUsername).first();
+          if (exAdm) {
+            await env.DB.prepare(
+              "UPDATE users SET password_hash=?, full_name=?, role='IDARE', is_active=1, must_change_password=0 WHERE id=?"
+            ).bind(admHash, admFull, exAdm.id).run();
+          } else {
+            await env.DB.prepare(
+              "INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, is_active, must_change_password) VALUES (?, ?, ?, ?, 'İdare', 'IDARE', 1, 0)"
+            ).bind(targetSchoolId, adminUsername, admHash, admFull).run();
+          }
+        }
+        const usersAfter = (await env.DB.prepare("SELECT id, username, full_name, role, must_change_password FROM users WHERE school_id=? ORDER BY id ASC").bind(targetSchoolId).all()).results || [];
+        return jsonResp({ status: "ok", school_code: targetSchool.code, reset_count: Number(rReset.meta?.changes || 0), admin_username: adminUsername, users: usersAfter }, 200, request, env);
       }
 
       return jsonResp({ detail: "Uç nokta bulunamadı." }, 404, request, env);

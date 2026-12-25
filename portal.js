@@ -14,7 +14,7 @@ import {
   toast,
 } from "./utils.js";
 
-export async function renderPortal(container, { user, initialSharedFiles = [], onSharedConsumed, onLogout }) {
+export async function renderPortal(container, { user, initialSharedFiles = [], onSharedConsumed, onChangePassword, onLogout }) {
   let state = {
     statusFilter: "ACTIONABLE", // ACTIONABLE (Bekliyor+Eksik+Ret), ALL, KONTROL, ONAYLANDI
     month: "ALL",
@@ -376,6 +376,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                 <span>🔔</span><span class="portal-btn-label"> Bildirimler</span>
                 <span id="portal-notif-badge" class="portal-notif-badge" style="display:${state.unreadCount > 0 ? "inline-flex" : "none"};">${state.unreadCount}</span>
               </button>
+              <button class="btn btn-outline btn-sm portal-icon-btn" id="portal-password" title="Şifre Değiştir">🔑</button>
               <button class="btn btn-outline btn-sm portal-icon-btn" id="portal-refresh" title="Yenile">🔄</button>
               <button class="btn btn-danger btn-sm" id="portal-logout">Çıkış</button>
             </div>
@@ -501,6 +502,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
 
     container.querySelector("#portal-notifs")?.addEventListener("click", openNotificationsModal);
     container.querySelector("#portal-share-list")?.addEventListener("click", openShareListModal);
+    container.querySelector("#portal-password")?.addEventListener("click", () => { if (onChangePassword) onChangePassword(); });
     container.querySelector("#portal-refresh")?.addEventListener("click", () => { loadData(); refreshNotifications(); });
     container.querySelector("#portal-logout")?.addEventListener("click", onLogout);
     container.querySelector("#clear-shared")?.addEventListener("click", () => {

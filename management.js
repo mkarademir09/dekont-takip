@@ -218,7 +218,7 @@ export async function renderManagement(container, { user, months, initialTab = "
             <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px; font-size:13px;">
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="import_users" checked />
-                <span><strong>Ayarlar</strong> sayfasındaki kullanıcıları da içeri aktar</span>
+                <span><strong>Ayarlar / Sayfa2</strong> kullanıcılarını da içeri aktar (başlangıç şifresi: <strong>123456</strong>, ilk girişte değiştirir)</span>
               </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="overwrite_status" />
@@ -293,6 +293,8 @@ export async function renderManagement(container, { user, months, initialTab = "
             body: JSON.stringify({
               records: parsed.records,
               users: form.import_users.checked ? parsed.users : [],
+              use_default_password: true,
+              force_password_change: true,
               overwrite_status: form.overwrite_status.checked,
               notify_all: form.notify_all ? form.notify_all.checked : false,
             }),
@@ -431,11 +433,15 @@ export async function renderManagement(container, { user, months, initialTab = "
   function renderUsersTab(body) {
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px;">
-        <div class="card-header" style="flex-wrap:wrap;">
-          <div class="card-title">👥 Okul Kullanıcıları (${usersList.length})</div>
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">👥 Okul Kullanıcıları (${usersList.length})</div>
+            <div style="font-size:12px; color:var(--text-muted);">Başlangıç şifresi <strong>123456</strong>'dır; kullanıcılar ilk girişte kendi şifrelerini belirler.</div>
+          </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button class="btn btn-outline btn-sm" id="btn-auto-teachers">⚡ Listeden Öğretmen Hesabı Üret</button>
-            <button class="btn btn-outline btn-sm" id="btn-auto-biz">⚡ Listeden İşletme Hesabı Üret</button>
+            <button class="btn btn-outline btn-sm" id="btn-auto-teachers">⚡ Listeden Öğretmen Üret</button>
+            <button class="btn btn-outline btn-sm" id="btn-auto-biz">⚡ Listeden İşletme Üret</button>
+            <button class="btn btn-warning btn-sm" id="btn-reset-all-pass" style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">🔄 Tüm Şifreleri Sıfırla (123456)</button>
             <button class="btn btn-primary btn-sm" id="btn-add-user">➕ Yeni Kullanıcı</button>
           </div>
         </div>
@@ -446,7 +452,7 @@ export async function renderManagement(container, { user, months, initialTab = "
                 <th>Kullanıcı Adı</th>
                 <th>Ad Soyad / İlişkili İsim</th>
                 <th>Yetki</th>
-                <th>Telefon</th>
+                <th>Şifre Durumu</th>
                 <th>Son Giriş</th>
                 <th style="text-align:right;">İşlem</th>
               </tr>
@@ -458,10 +464,11 @@ export async function renderManagement(container, { user, months, initialTab = "
                     <td><strong>${esc(u.username)}</strong></td>
                     <td>${esc(u.full_name)} ${u.related_name && u.related_name !== u.full_name ? `<div style="font-size:11.5px; color:var(--text-muted);">Eşleşme: ${esc(u.related_name)}</div>` : ""}</td>
                     <td><span class="badge badge-role">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
-                    <td>${esc(u.phone || "-")}</td>
+                    <td>${u.must_change_password ? `<span class="badge badge-BEKLIYOR">🔑 İlk Giriş Bekliyor</span>` : `<span class="badge badge-ONAYLANDI">✓ Şifre Belirlendi</span>`}</td>
                     <td style="font-size:12px; color:var(--text-muted);">${esc(formatDate(u.last_login) || "Hiç girmedi")}</td>
                     <td style="text-align:right; white-space:nowrap;">
-                      <button class="btn btn-outline btn-sm" data-reset-pass="${u.id}">🔑 Şifre</button>
+                      ${u.id !== user.id ? `<button class="btn btn-outline btn-sm" data-quick-reset="${u.id}" data-uname="${esc(u.username)}" title="Şifreyi 123456 yap ve ilk girişte şifre belirlemeye zorla">🔄 123456 Yap</button>` : ""}
+                      <button class="btn btn-outline btn-sm" data-edit-user="${u.id}">✏️ Düzenle</button>
                       ${u.id !== user.id && u.role !== "SUPER_ADMIN" ? `<button class="btn btn-danger btn-sm" data-del-user="${u.id}">Sil</button>` : ""}
                     </td>
                   </tr>`
@@ -472,6 +479,21 @@ export async function renderManagement(container, { user, months, initialTab = "
         </div>
       </div>
     `;
+
+    body.querySelector("#btn-reset-all-pass").onclick = async () => {
+      if (!confirm("Kendi hesabınız hariç okuldaki TÜM kullanıcıların şifreleri 123456 olarak sıfırlansın ve ilk girişte yeni şifre belirlemeye zorlansın mı?")) return;
+      try {
+        const res = await apiFetch("/api/v1/admin/users/reset-all-passwords", {
+          method: "POST",
+          body: JSON.stringify({ password: "123456" }),
+        });
+        toast(`🔄 ${res.reset_count} kullanıcının şifresi 123456 olarak sıfırlandı!`, "success");
+        await refreshUsers();
+        draw();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    };
 
     body.querySelector("#btn-add-user").onclick = () => {
       const box = openModal(`
@@ -485,9 +507,15 @@ export async function renderManagement(container, { user, months, initialTab = "
             </select>
           </div>
           <div class="form-group"><label class="form-label">Kullanıcı Adı (Vergi No / TC / Kısa ad)</label><input class="input" name="username" required /></div>
-          <div class="form-group"><label class="form-label">Şifre</label><input class="input" name="password" value="1234" required /></div>
-          <div class="form-group"><label class="form-label">İlişkili İsim (Excel'deki Öğretmen veya İşletme adıyla birebir aynı)</label><input class="input" name="full_name" required /></div>
+          <div class="form-group"><label class="form-label">Başlangıç Şifresi</label><input class="input" name="password" value="123456" required /></div>
+          <div class="form-group"><label class="form-label">Ad Soyad / İlişkili İsim (Excel'deki Öğretmen veya İşletme adıyla birebir aynı)</label><input class="input" name="full_name" required /></div>
           <div class="form-group"><label class="form-label">Telefon (Opsiyonel)</label><input class="input" name="phone" /></div>
+          <div style="margin-bottom:14px; font-size:13px;">
+            <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+              <input type="checkbox" name="must_change_password" checked />
+              <span>İlk girişte kendi yeni şifresini belirlesin</span>
+            </label>
+          </div>
           <button type="submit" class="btn btn-primary" style="width:100%;">Kaydet</button>
         </form>
       `);
@@ -505,6 +533,7 @@ export async function renderManagement(container, { user, months, initialTab = "
               full_name: f.full_name.value,
               related_name: f.full_name.value,
               phone: f.phone.value,
+              must_change_password: f.must_change_password.checked,
             }),
           });
           toast("Kullanıcı oluşturuldu!", "success");
@@ -521,15 +550,15 @@ export async function renderManagement(container, { user, months, initialTab = "
       try {
         const res = await apiFetch("/api/v1/admin/users/auto-generate", {
           method: "POST",
-          body: JSON.stringify({ target_role: targetRole, default_password: "1234" }),
+          body: JSON.stringify({ target_role: targetRole, default_password: "123456" }),
         });
-        toast(`${res.created_count} yeni hesap otomatik oluşturuldu!`, "success");
+        toast(`${res.created_count} yeni hesap (ilk şifre: 123456) oluşturuldu!`, "success");
         await refreshUsers();
         draw();
         if (res.created?.length) {
           const box = openModal(`
             <div class="card-header"><div class="card-title">✅ Oluşturulan Giriş Bilgileri (${res.created_count})</div><button class="btn btn-ghost btn-sm" id="cl-ag">✕</button></div>
-            <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Okul Kodu: <strong>${esc(user.school.code)}</strong></p>
+            <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:10px;">Okul Kodu: <strong>${esc(user.school.code)}</strong> • İlk girişte kullanıcılar kendi şifrelerini belirleyecektir.</p>
             <div class="table-wrap" style="max-height:380px; overflow-y:auto;">
               <table class="data-table">
                 <thead><tr><th>İsim</th><th>Kullanıcı Adı</th><th>İlk Şifre</th></tr></thead>
@@ -547,26 +576,79 @@ export async function renderManagement(container, { user, months, initialTab = "
     body.querySelector("#btn-auto-teachers").onclick = () => runAutoGen("OGRETMEN");
     body.querySelector("#btn-auto-biz").onclick = () => runAutoGen("ISLETME");
 
-    body.querySelectorAll("[data-reset-pass]").forEach((btn) => {
+    body.querySelectorAll("[data-quick-reset]").forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.quickReset;
+        const uname = btn.dataset.uname;
+        if (!confirm(`'${uname}' kullanıcısının şifresi 123456 olarak sıfırlansın ve ilk girişte yeni şifre belirlemeye zorlansın mı?`)) return;
+        try {
+          await apiFetch(`/api/v1/admin/users/${uid}/reset-password`, {
+            method: "POST",
+            body: JSON.stringify({ password: "123456" }),
+          });
+          toast(`🔑 '${uname}' şifresi 123456 olarak sıfırlandı!`, "success");
+          await refreshUsers();
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    });
+
+    body.querySelectorAll("[data-edit-user]").forEach((btn) => {
       btn.onclick = () => {
-        const uid = btn.dataset.resetPass;
+        const u = usersList.find((x) => String(x.id) === String(btn.dataset.editUser));
+        if (!u) return;
         const box = openModal(`
-          <div class="card-header"><div class="card-title">🔑 Şifre Güncelle</div><button class="btn btn-ghost btn-sm" id="cl-p">✕</button></div>
+          <div class="card-header"><div class="card-title">✏️ Kullanıcıyı Düzenle (${esc(u.username)})</div><button class="btn btn-ghost btn-sm" id="cl-p">✕</button></div>
           <form id="rp-form">
-            <div class="form-group"><label class="form-label">Yeni Şifre</label><input class="input" name="password" required minlength="3" /></div>
-            <button type="submit" class="btn btn-primary" style="width:100%;">Şifreyi Güncelle</button>
+            <div class="form-group"><label class="form-label">Kullanıcı Adı</label><input class="input" name="username" value="${esc(u.username)}" required /></div>
+            <div class="form-group"><label class="form-label">Ad Soyad</label><input class="input" name="full_name" value="${esc(u.full_name)}" required /></div>
+            <div class="form-group"><label class="form-label">İlişkili İsim (Excel eşleşmesi)</label><input class="input" name="related_name" value="${esc(u.related_name || u.full_name)}" required /></div>
+            ${
+              u.role !== "SUPER_ADMIN"
+                ? `<div class="form-group"><label class="form-label">Yetki</label>
+                    <select class="select" name="role">
+                      <option value="OGRETMEN" ${u.role === "OGRETMEN" ? "selected" : ""}>Koordinatör Öğretmen</option>
+                      <option value="ISLETME" ${u.role === "ISLETME" ? "selected" : ""}>İşletme</option>
+                      <option value="IDARE" ${u.role === "IDARE" ? "selected" : ""}>Okul İdaresi</option>
+                    </select>
+                  </div>`
+                : ""
+            }
+            <div class="form-group"><label class="form-label">Telefon</label><input class="input" name="phone" value="${esc(u.phone || "")}" /></div>
+            <div class="form-group"><label class="form-label">Yeni Şifre (Değiştirmek istemiyorsanız boş bırakın)</label><input class="input" name="password" placeholder="Örn: 123456" minlength="4" /></div>
+            <div style="margin-bottom:14px; font-size:13px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="must_change_password" ${u.must_change_password ? "checked" : ""} />
+                <span>Bir sonraki girişte yeni şifre belirlesin</span>
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">💾 Değişiklikleri Kaydet</button>
           </form>
         `);
         box.querySelector("#cl-p").onclick = closeModal;
         box.querySelector("#rp-form").onsubmit = async (e) => {
           e.preventDefault();
+          const f = e.target;
+          const payload = {
+            username: f.username.value.trim(),
+            full_name: f.full_name.value.trim(),
+            related_name: f.related_name.value.trim(),
+            phone: f.phone.value.trim(),
+            must_change_password: f.must_change_password.checked,
+          };
+          if (f.role) payload.role = f.role.value;
+          if (f.password.value.trim()) payload.password = f.password.value.trim();
           try {
-            await apiFetch(`/api/v1/admin/users/${uid}`, {
+            await apiFetch(`/api/v1/admin/users/${u.id}`, {
               method: "PUT",
-              body: JSON.stringify({ password: e.target.password.value }),
+              body: JSON.stringify(payload),
             });
-            toast("Şifre güncellendi!", "success");
+            toast("Kullanıcı bilgileri güncellendi!", "success");
             closeModal();
+            await refreshUsers();
+            draw();
           } catch (err) {
             toast(err.message, "error");
           }

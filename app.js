@@ -98,7 +98,97 @@ function logout() {
   showLogin();
 }
 
+function openPasswordModal({ forced = false, onDone = null } = {}) {
+  const box = openModal(
+    `
+      <div class="card-header">
+        <div class="card-title">${forced ? "🔐 İlk Giriş — Yeni Şifrenizi Belirleyin" : "🔑 Şifre Değiştir"}</div>
+        ${forced ? "" : `<button class="btn btn-ghost btn-sm" id="pw-close">✕</button>`}
+      </div>
+      <p style="font-size:13px; color:var(--text-muted); margin-bottom:14px;">
+        ${
+          forced
+            ? `Hoş geldiniz <strong>${esc(currentUser?.full_name || "")}</strong>! Başlangıç şifresiyle giriş yaptınız. Devam etmek için lütfen kendinize özel yeni bir şifre belirleyin (en az 4 karakter, <code>123456</code> dışında).`
+            : `Hesabınızın (<strong>${esc(currentUser?.username || "")}</strong>) şifresini güncelleyebilirsiniz.`
+        }
+      </p>
+      <form id="pw-change-form">
+        ${
+          forced
+            ? ""
+            : `<div class="form-group">
+                <label class="form-label">Mevcut Şifre</label>
+                <input class="input" type="password" name="current_password" required autocomplete="current-password" />
+              </div>`
+        }
+        <div class="form-group">
+          <label class="form-label">Yeni Şifre</label>
+          <input class="input" type="password" name="new_password" required minlength="4" placeholder="En az 4 karakter" autocomplete="new-password" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Yeni Şifre (Tekrar)</label>
+          <input class="input" type="password" name="new_password2" required minlength="4" placeholder="Yeni şifreyi tekrar yazın" autocomplete="new-password" />
+        </div>
+        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
+          ${forced ? `<button type="button" class="btn btn-outline" id="pw-logout">🚪 Çıkış Yap</button>` : ""}
+          <button type="submit" class="btn btn-primary" style="flex:1;">💾 Yeni Şifreyi Kaydet</button>
+        </div>
+      </form>
+    `,
+    { locked: forced }
+  );
+
+  box.querySelector("#pw-close")?.addEventListener("click", closeModal);
+  box.querySelector("#pw-logout")?.addEventListener("click", () => {
+    closeModal();
+    setToken("");
+    clearCaches();
+    currentUser = null;
+    activeReviewCtrl = null;
+    showLogin();
+  });
+
+  box.querySelector("#pw-change-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const p1 = f.new_password.value.trim();
+    const p2 = f.new_password2.value.trim();
+    if (p1.length < 4) { toast("Yeni şifre en az 4 karakter olmalıdır.", "warning"); return; }
+    if (p1 !== p2) { toast("Girdiğiniz iki şifre birbiriyle eşleşmiyor!", "error"); return; }
+    if (forced && p1 === "123456") { toast("Lütfen 123456 dışında kendinize özel bir şifre seçin.", "warning"); return; }
+
+    const btn = f.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    btn.textContent = "Kaydediliyor...";
+    try {
+      const payload = { new_password: p1 };
+      if (!forced) payload.current_password = f.current_password.value;
+      const res = await apiFetch("/api/v1/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (res.user) currentUser = res.user;
+      else if (currentUser) currentUser.must_change_password = false;
+      closeModal();
+      toast("✅ Şifreniz başarıyla güncellendi!", "success");
+      if (onDone) onDone();
+    } catch (err) {
+      toast(err.message, "error");
+      btn.disabled = false;
+      btn.textContent = "💾 Yeni Şifreyi Kaydet";
+    }
+  };
+}
+
 function mountAuthenticatedApp(initialSection = "KONTROL") {
+  if (currentUser?.must_change_password) {
+    appRoot.innerHTML = `<div style="min-height:100vh; background:var(--bg);"></div>`;
+    openPasswordModal({
+      forced: true,
+      onDone: () => mountAuthenticatedApp(initialSection),
+    });
+    return;
+  }
   if (currentUser.role === "IDARE" || currentUser.role === "SUPER_ADMIN") {
     activeSection = initialSection;
     renderAdminShell();
@@ -110,6 +200,7 @@ function mountAuthenticatedApp(initialSection = "KONTROL") {
       user: currentUser,
       initialSharedFiles: pendingSharedFiles,
       onSharedConsumed: () => { pendingSharedFiles = []; },
+      onChangePassword: () => openPasswordModal({ forced: false }),
       onLogout: logout,
     });
     if (pendingSharedFiles.length > 0) {
@@ -338,6 +429,9 @@ function renderAdminShell() {
           </button>
         </nav>
         <div class="rail-footer">
+          <button class="rail-btn" id="rail-password" title="Şifre Değiştir">
+            <span class="rail-icon">🔑</span><span>Şifre</span>
+          </button>
           <button class="rail-btn" id="rail-refresh" title="Listeyi Yenile">
             <span class="rail-icon">🔄</span><span>Yenile</span>
           </button>
@@ -378,6 +472,7 @@ function renderAdminShell() {
   appRoot.querySelectorAll("[data-sec]").forEach((btn) => {
     btn.addEventListener("click", () => switchSection(btn.dataset.sec));
   });
+  appRoot.querySelector("#rail-password").onclick = () => openPasswordModal({ forced: false });
   appRoot.querySelector("#rail-refresh").onclick = () => {
     clearCaches();
     loadActiveSection();
