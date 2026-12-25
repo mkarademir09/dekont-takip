@@ -160,3 +160,96 @@ export async function consumeSharedFilesFromCache() {
   }
   return out;
 }
+
+// ============ WEB PUSH & NOTIFICATION HELPERS ============
+export function isPushSupported() {
+  return typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const out = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
+  return out;
+}
+
+export async function getPushSubscriptionState() {
+  if (!isPushSupported()) return { supported: false, permission: "unsupported", subscribed: false };
+  const permission = Notification.permission;
+  if (permission !== "granted") return { supported: true, permission, subscribed: false };
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    return { supported: true, permission, subscribed: Boolean(sub) };
+  } catch (_) {
+    return { supported: true, permission, subscribed: false };
+  }
+}
+
+export async function subscribeDeviceToPush(apiFetchFn) {
+  if (!isPushSupported()) {
+    throw new Error("Bu tarayıcı anlık telefon bildirimlerini desteklemiyor. (iPhone'da önce 'Ana Ekrana Ekle' yapıp oradan açın.)");
+  }
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") {
+    throw new Error("Bildirim izni verilmedi. Tarayıcı/telefon ayarlarından bu site için bildirimlere izin verin.");
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const { public_key } = await apiFetchFn("/api/v1/push/vapid-public-key");
+  const appServerKey = urlBase64ToUint8Array(public_key);
+
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: appServerKey,
+    });
+  }
+  const subJson = sub.toJSON();
+  await apiFetchFn("/api/v1/push/subscribe", {
+    method: "POST",
+    body: JSON.stringify({
+      endpoint: subJson.endpoint,
+      keys: subJson.keys,
+    }),
+  });
+  return subJson;
+}
+
+export async function showLocalNotificationViaSW(title, body) {
+  try {
+    if ("Notification" in window && Notification.permission === "granted" && "serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      await reg.showNotification(title, {
+        body,
+        icon: "./icon-192.png",
+        badge: "./icon-192.png",
+        vibrate: [200, 100, 200],
+      });
+    }
+  } catch (_) {}
+}
+
+export function playNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.12 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.12 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.12);
+      osc.stop(now + idx * 0.12 + 0.24);
+    });
+  } catch (_) {}
+}

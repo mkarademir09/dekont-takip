@@ -1,6 +1,6 @@
 import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } from "./api.js";
 import { parseXlsxInBrowser } from "./excel_browser.js";
-import { closeModal, esc, formatDate, openModal, ROLE_LABELS, toast } from "./utils.js";
+import { closeModal, esc, formatDate, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
 
 export async function renderManagement(container, { user, months, initialTab = "excel", onSchoolUpdated, onDataChanged }) {
   let subTab = initialTab; // excel | drive | users | settings | schools
@@ -242,10 +242,14 @@ export async function renderManagement(container, { user, months, initialTab = "
                 <option value="ALL">Tüm Öğretmen ve İşletmeler</option>
                 <option value="OGRETMEN">Sadece Öğretmenler</option>
                 <option value="ISLETME">Sadece İşletmeler</option>
+                <option value="ALL_INC_ADMIN">Herkes (İdare dahil)</option>
               </select>
             </div>
             <textarea class="textarea" name="message" rows="2" placeholder="Duyuru mesajınızı yazın..." required></textarea>
-            <button type="submit" class="btn btn-primary btn-sm" style="margin-top:8px;">📢 Bildirimi Gönder</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+              <button type="submit" class="btn btn-primary btn-sm">📢 Bildirimi Gönder</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-admin-test-push">🔔 Bu Cihaza Push Bildirimini Aç & Test Et</button>
+            </div>
           </form>
         </div>
 
@@ -387,10 +391,28 @@ export async function renderManagement(container, { user, months, initialTab = "
             target_role: f.target_role.value,
           }),
         });
-        toast(`📢 Duyuru ${res.sent_count} kullanıcıya gönderildi!`, "success");
+        toast(
+          `📢 Duyuru ${res.sent_count} kullanıcıya iletildi${res.push_delivered ? ` (${res.push_delivered} telefona anlık sesli push gitti!)` : " (telefon bildirimini açan cihazlara anlık düşer)"}.`,
+          "success"
+        );
         f.reset();
       } catch (err) {
         toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    body.querySelector("#btn-admin-test-push")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await subscribeDeviceToPush(apiFetch);
+        const res = await apiFetch("/api/v1/push/test", { method: "POST" });
+        if (res.delivered > 0) toast("📲 Test push bildirimi gönderildi! Ekranın üstünden bildirim gelmeli.", "success");
+        else toast(`Abonelik açıldı fakat push teslim edilemedi: ${res.last_error || res.last_status}`, "warning");
+      } catch (err) {
+        toast(err.message, "warning");
       } finally {
         btn.disabled = false;
       }

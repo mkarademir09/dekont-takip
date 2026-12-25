@@ -8,9 +8,13 @@ import {
   formatBytes,
   formatDate,
   formatTL,
+  getPushSubscriptionState,
   openModal,
+  playNotificationChime,
   ROLE_LABELS,
+  showLocalNotificationViaSW,
   statusBadge,
+  subscribeDeviceToPush,
   toast,
 } from "./utils.js";
 
@@ -28,8 +32,37 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     notifications: [],
     unreadCount: 0,
     lastNotifId: 0,
+    pushState: { supported: false, permission: "default", subscribed: false },
     loading: true,
   };
+
+  async function refreshPushState() {
+    state.pushState = await getPushSubscriptionState();
+    // If permission is already granted, silently ensure subscription is synced with server for this user!
+    if (state.pushState.supported && state.pushState.permission === "granted") {
+      try {
+        await subscribeDeviceToPush(apiFetch);
+        state.pushState.subscribed = true;
+      } catch (_) {}
+    }
+  }
+
+  async function handleEnablePush({ sendTest = true } = {}) {
+    try {
+      await subscribeDeviceToPush(apiFetch);
+      state.pushState = { supported: true, permission: "granted", subscribed: true };
+      toast("🔔 Telefon bildirimleri açıldı!", "success");
+      if (sendTest) {
+        const tRes = await apiFetch("/api/v1/push/test", { method: "POST" });
+        if (tRes.delivered > 0) {
+          toast("📲 Test bildirimi telefonunuza gönderildi!", "success");
+        }
+      }
+      draw();
+    } catch (err) {
+      toast(err.message, "warning");
+    }
+  }
 
   async function refreshNotifications({ notifySystem = false } = {}) {
     try {
@@ -38,11 +71,10 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       const newestId = list[0]?.id || 0;
       if (notifySystem && state.lastNotifId > 0 && newestId > state.lastNotifId) {
         const fresh = list.filter((n) => n.id > state.lastNotifId && !n.is_read);
+        if (fresh.length) playNotificationChime();
         for (const n of fresh.slice(0, 3)) {
           toast(`${n.title}: ${n.message}`, n.kind === "danger" ? "error" : n.kind === "warning" ? "warning" : "success");
-          if ("Notification" in window && Notification.permission === "granted") {
-            try { new Notification(n.title, { body: n.message, icon: "./icon-192.png" }); } catch (_) {}
-          }
+          showLocalNotificationViaSW(n.title, n.message);
         }
       }
       if (newestId > state.lastNotifId) state.lastNotifId = newestId;
@@ -62,15 +94,22 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
   }, 45000);
 
   function openNotificationsModal() {
-    const canAskPush = "Notification" in window && Notification.permission !== "granted";
+    const ps = state.pushState;
     const box = openModal(`
       <div class="card-header">
         <div class="card-title">🔔 Bildirimler (${state.unreadCount} yeni)</div>
         <button class="btn btn-ghost btn-sm" id="nm-close">✕</button>
       </div>
-      <div style="display:flex; gap:8px; justify-content:space-between; flex-wrap:wrap; margin-bottom:12px;">
-        ${canAskPush ? `<button class="btn btn-outline btn-sm" id="nm-enable-sys">🔔 Cihaz Bildirimlerine İzin Ver</button>` : `<span style="font-size:12px; color:var(--success); font-weight:600;">✅ Cihaz bildirimleri aktif</span>`}
-        ${state.unreadCount > 0 ? `<button class="btn btn-primary btn-sm" id="nm-read-all">✓ Tümünü Okundu İşaretle</button>` : ""}
+      <div style="display:flex; gap:8px; justify-content:space-between; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
+        ${
+          ps.subscribed
+            ? `<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                 <span style="font-size:12px; color:var(--success); font-weight:700;">🟢 Telefon bildirimleri aktif (kapalıyken bile gelir)</span>
+                 <button class="btn btn-outline btn-sm" id="nm-test-push">📲 Test Bildirimi Gönder</button>
+               </div>`
+            : `<button class="btn btn-primary btn-sm" id="nm-enable-sys">🔔 Telefon Bildirimlerini Aç (Sesli / Üst Bar)</button>`
+        }
+        ${state.unreadCount > 0 ? `<button class="btn btn-outline btn-sm" id="nm-read-all">✓ Tümünü Okundu İşaretle</button>` : ""}
       </div>
       <div style="display:flex; flex-direction:column; gap:8px; max-height:420px; overflow-y:auto;">
         ${
@@ -93,12 +132,24 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     `);
     box.querySelector("#nm-close").onclick = closeModal;
     box.querySelector("#nm-enable-sys")?.addEventListener("click", async () => {
+      await handleEnablePush({ sendTest: true });
+      closeModal();
+      openNotificationsModal();
+    });
+    box.querySelector("#nm-test-push")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Gönderiliyor...";
       try {
-        const perm = await Notification.requestPermission();
-        toast(perm === "granted" ? "✅ Cihaz bildirimleri açıldı!" : "Bildirim izni verilmedi.", perm === "granted" ? "success" : "warning");
-        closeModal();
-        openNotificationsModal();
-      } catch (_) {}
+        const res = await apiFetch("/api/v1/push/test", { method: "POST" });
+        if (res.delivered > 0) toast("📲 Test bildirimi gönderildi! Telefonunuzun üst barına bakın.", "success");
+        else toast(`Bildirim gönderilemedi (${res.last_error || "cihaz aboneliği yenileniyor"})`, "warning");
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "📲 Test Bildirimi Gönder";
+      }
     });
     box.querySelector("#nm-read-all")?.addEventListener("click", async () => {
       try {
@@ -395,6 +446,17 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           }
 
           ${
+            state.pushState.supported && !state.pushState.subscribed && state.pushState.permission !== "denied"
+              ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; background:linear-gradient(135deg,#eef2ff,#e0f2fe); border:1px solid #c7d2fe; border-radius:12px; padding:10px 14px; margin-bottom:12px;">
+                  <div style="font-size:12.5px; color:#1e3a8a; line-height:1.35;">
+                    <strong>🔔 Telefon Bildirimlerini Açın</strong> — Yeni liste, duyuru ve dekont onayları uygulama kapalıyken bile telefonunuzun üst ekranına sesli düşsün.
+                  </div>
+                  <button type="button" class="btn btn-primary btn-sm" id="portal-enable-push-banner">🔔 Bildirimleri Aç</button>
+                </div>`
+              : ""
+          }
+
+          ${
             state.sharedFiles.length > 0
               ? `<div class="shared-banner">
                   <div>
@@ -501,6 +563,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     `;
 
     container.querySelector("#portal-notifs")?.addEventListener("click", openNotificationsModal);
+    container.querySelector("#portal-enable-push-banner")?.addEventListener("click", () => handleEnablePush({ sendTest: true }));
     container.querySelector("#portal-share-list")?.addEventListener("click", openShareListModal);
     container.querySelector("#portal-password")?.addEventListener("click", () => { if (onChangePassword) onChangePassword(); });
     container.querySelector("#portal-refresh")?.addEventListener("click", () => { loadData(); refreshNotifications(); });
@@ -555,5 +618,6 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     });
   }
 
-  await Promise.all([loadData(), refreshNotifications()]);
+  await Promise.all([loadData(), refreshNotifications(), refreshPushState()]);
+  draw();
 }

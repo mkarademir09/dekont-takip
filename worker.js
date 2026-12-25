@@ -124,6 +124,135 @@ async function decryptToken(cipher, secret) {
   }
 }
 
+function concatBytes(...arrays) {
+  let len = 0;
+  for (const a of arrays) len += a.length;
+  const out = new Uint8Array(len);
+  let off = 0;
+  for (const a of arrays) { out.set(a, off); off += a.length; }
+  return out;
+}
+
+async function hmacSha256(keyBytes, dataBytes) {
+  const k = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, dataBytes));
+}
+
+async function hkdfExpand(prk, info, length) {
+  const block = await hmacSha256(prk, concatBytes(info, new Uint8Array([1])));
+  return block.slice(0, length);
+}
+
+let _cachedVapid = null;
+async function getOrCreateVapid(env) {
+  if (_cachedVapid) return _cachedVapid;
+  const rowPub = await env.DB.prepare("SELECT v FROM app_settings WHERE k='vapid_public_b64u'").first();
+  const rowPriv = await env.DB.prepare("SELECT v FROM app_settings WHERE k='vapid_private_jwk'").first();
+  if (rowPub?.v && rowPriv?.v) {
+    const privateJwk = JSON.parse(rowPriv.v);
+    const privateKey = await crypto.subtle.importKey("jwk", privateJwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    _cachedVapid = { publicKey: rowPub.v, privateKey };
+    return _cachedVapid;
+  }
+  const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const pubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
+  const pubB64u = b64uEncode(pubRaw);
+  const privJwk = await crypto.subtle.exportKey("jwk", kp.privateKey);
+  await env.DB.batch([
+    env.DB.prepare("INSERT OR REPLACE INTO app_settings (k, v) VALUES ('vapid_public_b64u', ?)").bind(pubB64u),
+    env.DB.prepare("INSERT OR REPLACE INTO app_settings (k, v) VALUES ('vapid_private_jwk', ?)").bind(JSON.stringify(privJwk)),
+  ]);
+  _cachedVapid = { publicKey: pubB64u, privateKey: kp.privateKey };
+  return _cachedVapid;
+}
+
+async function encryptWebPushPayload(p256dhB64u, authB64u, payloadObj) {
+  const userPubRaw = b64uDecode(p256dhB64u);
+  const userAuth = b64uDecode(authB64u);
+  const uaPubKey = await crypto.subtle.importKey("raw", userPubRaw, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const asKp = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", asKp.publicKey));
+  const ecdhSecret = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaPubKey }, asKp.privateKey, 256));
+
+  const prkKey = await hmacSha256(userAuth, ecdhSecret);
+  const keyInfo = concatBytes(enc.encode("WebPush: info\0"), userPubRaw, asPubRaw);
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hmacSha256(salt, ikm);
+  const cek = await hkdfExpand(prk, enc.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdfExpand(prk, enc.encode("Content-Encoding: nonce\0"), 12);
+
+  const plaintext = concatBytes(enc.encode(JSON.stringify(payloadObj)), new Uint8Array([2]));
+  const aesKeyObj = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, tagLength: 128 }, aesKeyObj, plaintext));
+
+  return concatBytes(salt, new Uint8Array([0, 0, 16, 0, 65]), asPubRaw, ciphertext);
+}
+
+async function signVapidJwt(vapid, endpoint) {
+  const aud = new URL(endpoint).origin;
+  const header = b64uEncode(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const payload = b64uEncode(enc.encode(JSON.stringify({
+    aud,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600,
+    sub: "mailto:bilisim.ogretmeni.09@gmail.com",
+  })));
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, vapid.privateKey, enc.encode(`${header}.${payload}`)));
+  return `${header}.${payload}.${b64uEncode(sig)}`;
+}
+
+async function sendWebPushToUsers(env, schoolId, userIds, payloadObj) {
+  const uniqIds = [...new Set((userIds || []).map(Number).filter(Boolean))];
+  if (!uniqIds.length) return { total_devices: 0, delivered: 0, failed: 0 };
+  const allSubs = (await env.DB.prepare("SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions WHERE school_id=?").bind(schoolId).all()).results || [];
+  const idSet = new Set(uniqIds);
+  const subs = allSubs.filter((s) => idSet.has(Number(s.user_id)));
+  if (!subs.length) return { total_devices: 0, delivered: 0, failed: 0 };
+
+  const vapid = await getOrCreateVapid(env);
+  let delivered = 0, failed = 0, lastStatus = 0, lastError = "";
+  const expiredIds = [];
+
+  await Promise.allSettled(
+    subs.map(async (sub) => {
+      try {
+        const jwt = await signVapidJwt(vapid, sub.endpoint);
+        const body = await encryptWebPushPayload(sub.p256dh, sub.auth, payloadObj);
+        const r = await fetch(sub.endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
+            "Content-Encoding": "aes128gcm",
+            "Content-Type": "application/octet-stream",
+            TTL: "86400",
+            Urgency: "high",
+          },
+          body,
+        });
+        lastStatus = r.status;
+        if (r.status >= 200 && r.status < 300) {
+          delivered++;
+        } else {
+          failed++;
+          lastError = await r.text().catch(() => `HTTP ${r.status}`);
+          if (r.status === 404 || r.status === 410) expiredIds.push(sub.id);
+        }
+      } catch (e) {
+        failed++;
+        lastError = e?.message || "Push gönderim hatası";
+      }
+    })
+  );
+
+  if (expiredIds.length) {
+    try {
+      await env.DB.batch(expiredIds.map((id) => env.DB.prepare("DELETE FROM push_subscriptions WHERE id=?").bind(id)));
+    } catch {}
+  }
+  return { total_devices: subs.length, delivered, failed, last_status: lastStatus, last_error: lastError };
+}
+
 function getSecret(env) {
   return env.JWT_SECRET || "dekont-takip-pro-default-change-me";
 }
@@ -352,6 +481,22 @@ async function ensureSchemaUpgrades(env) {
   try {
     await env.DB.prepare("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0").run();
   } catch {}
+  try {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)").run();
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_push_sub_school_user ON push_subscriptions(school_id, user_id)").run();
+  } catch {}
   _schemaChecked = true;
 }
 
@@ -361,11 +506,13 @@ async function createNotificationsForRecord(env, schoolId, rec, title, message, 
       "SELECT id, role, related_name FROM users WHERE school_id=? AND is_active=1 AND role IN ('OGRETMEN','ISLETME')"
     ).bind(schoolId).all()).results || [];
     const stmts = [];
+    const targetUserIds = [];
     const tNorm = String(rec.teacher_name || "").trim().toLowerCase();
     const bNorm = String(rec.business_name || "").trim().toLowerCase();
     for (const u of users) {
       const rNorm = String(u.related_name || "").trim().toLowerCase();
       if ((u.role === "OGRETMEN" && tNorm && rNorm === tNorm) || (u.role === "ISLETME" && bNorm && rNorm === bNorm)) {
+        targetUserIds.push(u.id);
         stmts.push(
           env.DB.prepare("INSERT INTO notifications (school_id, target_user_id, target_role, title, message, kind, record_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
             .bind(schoolId, u.id, u.role, title, message, kind, rec.id)
@@ -373,12 +520,25 @@ async function createNotificationsForRecord(env, schoolId, rec, title, message, 
       }
     }
     if (stmts.length) await env.DB.batch(stmts);
+    if (targetUserIds.length) {
+      await sendWebPushToUsers(env, schoolId, targetUserIds, {
+        title,
+        body: message,
+        tag: `dekont-rec-${rec.id}`,
+        url: "/",
+      });
+    }
   } catch {}
 }
 
 async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info") {
-  const roleFilter = targetRole && targetRole !== "ALL" ? "AND role=?" : "AND role IN ('OGRETMEN','ISLETME')";
-  const binds = targetRole && targetRole !== "ALL" ? [schoolId, targetRole] : [schoolId];
+  const roleFilter =
+    targetRole === "ALL_INC_ADMIN"
+      ? ""
+      : targetRole && targetRole !== "ALL"
+      ? "AND role=?"
+      : "AND role IN ('OGRETMEN','ISLETME')";
+  const binds = targetRole && targetRole !== "ALL" && targetRole !== "ALL_INC_ADMIN" ? [schoolId, targetRole] : [schoolId];
   const users = (await env.DB.prepare(`SELECT id, role FROM users WHERE school_id=? AND is_active=1 ${roleFilter}`).bind(...binds).all()).results || [];
   const stmts = users.map((u) =>
     env.DB.prepare("INSERT INTO notifications (school_id, target_user_id, target_role, title, message, kind) VALUES (?, ?, ?, ?, ?, ?)")
@@ -387,7 +547,13 @@ async function broadcastSchoolNotification(env, schoolId, targetRole, title, mes
   for (let i = 0; i < stmts.length; i += 40) {
     await env.DB.batch(stmts.slice(i, i + 40));
   }
-  return users.length;
+  const pushRes = await sendWebPushToUsers(env, schoolId, users.map((u) => u.id), {
+    title,
+    body: message,
+    tag: `dekont-broadcast-${Date.now()}`,
+    url: "/",
+  });
+  return { count: users.length, push: pushRes };
 }
 
 async function deleteDriveFile(env, school, driveFileId) {
@@ -826,10 +992,51 @@ export default {
         const title = String(b.title || "Okul İdaresi Duyurusu").trim();
         const message = String(b.message || "").trim();
         if (!message) return jsonResp({ detail: "Duyuru mesajı boş olamaz." }, 400, request, env);
-        const count = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info");
+        const bRes = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info");
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BROADCAST', ?)")
-          .bind(school.id, user.full_name, user.role, `${count} kullanıcıya duyuru gönderildi: ${title}`).run();
-        return jsonResp({ status: "ok", sent_count: count }, 200, request, env);
+          .bind(school.id, user.full_name, user.role, `${bRes.count} kullanıcıya duyuru gönderildi (${bRes.push.delivered} telefon push): ${title}`).run();
+        return jsonResp({ status: "ok", sent_count: bRes.count, push_delivered: bRes.push.delivered, push_devices: bRes.push.total_devices }, 200, request, env);
+      }
+
+      // ----- WEB PUSH (RFC 8291 + VAPID) -----
+      if (path === "/api/v1/push/vapid-public-key" && method === "GET") {
+        const vapid = await getOrCreateVapid(env);
+        return jsonResp({ public_key: vapid.publicKey }, 200, request, env);
+      }
+
+      if (path === "/api/v1/push/subscribe" && method === "POST") {
+        const b = await request.json();
+        const endpoint = String(b.endpoint || "").trim();
+        const p256dh = String(b.keys?.p256dh || b.p256dh || "").trim();
+        const authKey = String(b.keys?.auth || b.auth || "").trim();
+        if (!endpoint || !p256dh || !authKey) {
+          return jsonResp({ detail: "Eksik push abonelik bilgisi." }, 400, request, env);
+        }
+        const ua = (request.headers.get("User-Agent") || "").slice(0, 180);
+        await env.DB.prepare(
+          `INSERT INTO push_subscriptions (school_id, user_id, endpoint, p256dh, auth, user_agent)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(endpoint) DO UPDATE SET school_id=excluded.school_id, user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth, user_agent=excluded.user_agent`
+        ).bind(school.id, user.id, endpoint, p256dh, authKey, ua).run();
+        return jsonResp({ status: "ok" }, 200, request, env);
+      }
+
+      if (path === "/api/v1/push/unsubscribe" && method === "POST") {
+        const b = await request.json().catch(() => ({}));
+        if (b.endpoint) {
+          await env.DB.prepare("DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?").bind(String(b.endpoint), user.id).run();
+        }
+        return jsonResp({ status: "ok" }, 200, request, env);
+      }
+
+      if (path === "/api/v1/push/test" && method === "POST") {
+        const res = await sendWebPushToUsers(env, school.id, [user.id], {
+          title: "🔔 Dekont Takip Bildirimleri Aktif!",
+          body: `${school.name}: Artık yeni liste, duyuru ve dekont onayları telefonunuza anında düşecek.`,
+          tag: `dekont-test-${Date.now()}`,
+          url: "/",
+        });
+        return jsonResp({ status: "ok", ...res }, 200, request, env);
       }
 
       // ----- RECORDS ROUTES -----
@@ -1484,7 +1691,7 @@ export default {
 
         let notifiedCount = 0;
         if (b.notify_all && (createdRecords > 0 || updatedRecords > 0)) {
-          notifiedCount = await broadcastSchoolNotification(
+          const bRes = await broadcastSchoolNotification(
             env,
             school.id,
             "ALL",
@@ -1492,6 +1699,7 @@ export default {
             `${school.name} için dekont listesi güncellendi (${createdRecords} yeni kayıt). Lütfen öğrencilerinizi kontrol edip dekontları yükleyiniz.`,
             "info"
           );
+          notifiedCount = bRes.count;
         }
 
         return jsonResp({ status: "ok", created_records: createdRecords, updated_records: updatedRecords, created_users: createdUsers, notified_count: notifiedCount }, 200, request, env);
