@@ -2440,6 +2440,97 @@ export default {
         }, 200, request, env);
       }
 
+      // ----- TEACHER: OWN BUSINESSES CREDENTIALS MANAGEMENT (SCOPED STRICTLY TO TEACHER'S BUSINESSES) -----
+      if (path === "/api/v1/teacher/businesses" && method === "GET") {
+        if (user.role !== "OGRETMEN" && !isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const allRecs = (await env.DB.prepare(
+          "SELECT DISTINCT business_name, teacher_name FROM receipt_records WHERE school_id=? AND business_name!=''"
+        ).bind(school.id).all()).results || [];
+        const myKey = trNormKey(user.related_name || user.full_name);
+        const ownedBizKeys = new Set();
+        for (const r of allRecs) {
+          if (isAdmin || trNormKey(r.teacher_name) === myKey) {
+            ownedBizKeys.add(trNormKey(r.business_name));
+          }
+        }
+        const bizUsers = (await env.DB.prepare(
+          "SELECT id, username, full_name, related_name, phone, must_change_password, last_login FROM users WHERE school_id=? AND role='ISLETME' AND is_active=1 ORDER BY full_name ASC"
+        ).bind(school.id).all()).results || [];
+        const scoped = bizUsers
+          .filter((u) => ownedBizKeys.has(trNormKey(u.related_name || u.full_name)))
+          .map((u) => ({
+            id: u.id,
+            username: u.username,
+            full_name: u.full_name,
+            related_name: u.related_name,
+            phone: u.phone || "",
+            must_change_password: Boolean(u.must_change_password),
+            last_login: u.last_login,
+          }));
+        return jsonResp({ businesses: scoped }, 200, request, env);
+      }
+
+      const teacherBizMatch = path.match(/^\/api\/v1\/teacher\/businesses\/(\d+)$/);
+      if (teacherBizMatch && method === "PUT") {
+        if (user.role !== "OGRETMEN" && !isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const targetId = Number(teacherBizMatch[1]);
+        const targetU = await env.DB.prepare("SELECT * FROM users WHERE id=? AND school_id=? AND role='ISLETME' AND is_active=1")
+          .bind(targetId, school.id).first();
+        if (!targetU) return jsonResp({ detail: "İşletme hesabı bulunamadı." }, 404, request, env);
+
+        if (!isAdmin) {
+          const allRecs = (await env.DB.prepare(
+            "SELECT DISTINCT business_name, teacher_name FROM receipt_records WHERE school_id=? AND business_name!=''"
+          ).bind(school.id).all()).results || [];
+          const myKey = trNormKey(user.related_name || user.full_name);
+          const targetBizKey = trNormKey(targetU.related_name || targetU.full_name);
+          const owns = allRecs.some((r) => trNormKey(r.teacher_name) === myKey && trNormKey(r.business_name) === targetBizKey);
+          if (!owns) {
+            return jsonResp({ detail: "Yetkisiz: Sadece kendi sorumlu olduğunuz işletmelerin kullanıcı adı ve şifresini güncelleyebilirsiniz." }, 403, request, env);
+          }
+        }
+
+        const b = await request.json();
+        const nextUsername = b.username !== undefined ? String(b.username).trim() : targetU.username;
+        if (!nextUsername || nextUsername.length < 2) {
+          return jsonResp({ detail: "Kullanıcı adı en az 2 karakter olmalıdır." }, 400, request, env);
+        }
+        if (nextUsername.toLowerCase() !== targetU.username.toLowerCase()) {
+          const dup = await env.DB.prepare("SELECT id FROM users WHERE school_id=? AND LOWER(username)=LOWER(?) AND id!=?")
+            .bind(school.id, nextUsername, targetId).first();
+          if (dup) return jsonResp({ detail: "Bu kullanıcı adı başka bir hesapta kullanılıyor." }, 409, request, env);
+        }
+
+        let nextHash = targetU.password_hash;
+        let nextMust = targetU.must_change_password ? 1 : 0;
+        let pwdChanged = false;
+        if (b.password && String(b.password).trim()) {
+          const pStr = String(b.password).trim();
+          if (pStr.length < 4) return jsonResp({ detail: "Şifre en az 4 karakter olmalıdır." }, 400, request, env);
+          nextHash = await hashPassword(pStr);
+          nextMust = b.must_change_password === false ? 0 : 1;
+          pwdChanged = true;
+        } else if (typeof b.must_change_password === "boolean") {
+          nextMust = b.must_change_password ? 1 : 0;
+        }
+
+        await env.DB.prepare("UPDATE users SET username=?, password_hash=?, must_change_password=? WHERE id=? AND school_id=?")
+          .bind(nextUsername, nextHash, nextMust, targetId, school.id).run();
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'TEACHER_UPDATE_BIZ_AUTH', ?)")
+          .bind(school.id, user.full_name, user.role, `${targetU.full_name} işletmesinin giriş bilgileri güncellendi (kullanıcı adı: ${nextUsername}${pwdChanged ? ", şifre yenilendi" : ""}).`).run();
+
+        return jsonResp({
+          status: "ok",
+          user: {
+            id: targetId,
+            username: nextUsername,
+            full_name: targetU.full_name,
+            must_change_password: Boolean(nextMust),
+          },
+        }, 200, request, env);
+      }
+
       // ----- ADMIN: COORDINATOR SYNC & BUSINESS-TEACHER MANAGEMENT -----
       if (path === "/api/v1/admin/business-assignments" && method === "GET") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);

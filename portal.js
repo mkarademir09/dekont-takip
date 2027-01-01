@@ -201,13 +201,13 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
             <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--primary); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">1</span>
             <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
-              Önce <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısını açarak onay işleminin nasıl yapıldığını izleyin.
+              Önce <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısındaki rehber videoyu izleyerek onay adımlarını inceleyin.
             </div>
           </div>
           <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
             <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--success); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">2</span>
             <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
-              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yaparak <strong>usta öğretici / işletme</strong> onay işlemini tamamlayın.
+              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yapılarak <strong>usta öğretici / işletme</strong> onay işleminin tamamlanmasını sağlayın.
             </div>
           </div>
         </div>
@@ -220,13 +220,13 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
             <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--primary); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">1</span>
             <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
-              Önce <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısını açarak veli onay işleminin nasıl yapıldığını izleyin.
+              Öğrencinin veya velisinin <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısındaki rehberi <strong>izleyerek</strong> onay işlemini öğrenmesini sağlayın.
             </div>
           </div>
           <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
             <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--success); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">2</span>
             <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
-              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yaparak onay işlemini tamamlayın.
+              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yapılarak <strong>veli onayının tamamlanmasını sağlayın.</strong>
             </div>
           </div>
         </div>
@@ -238,9 +238,13 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           </ul>
         </div>
         <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13px; line-height:1.6;">
-          <strong>⚠️ Önemli Uyarı:</strong> Veli onayı verilmemesi halinde devlet katkısı kapsamındaki meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>. Lütfen veli onayının en kısa sürede yapılmasını sağlayın!
+          <strong>⚠️ Önemli Uyarı:</strong> Veli onayı verilmemesi halinde devlet katkısı kapsamındaki meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>. Lütfen öğrencinize/velisine ileterek onay işleminin yapılmasını sağlayın!
         </div>
       `;
+
+    const waForwardMsg = isBiz
+      ? `⚠️ *Usta Öğretici Onayı Eksik* — ${rec.student_name} (${rec.business_name})\n\n1️⃣ Rehber video: ${safeHref}\n2️⃣ Onay adresi: ${emesemHref}\n\nUsta öğretici onayı verilmemesi halinde devlet katkısı ödenmez ve sözleşme iptal edilebilir. Lütfen en kısa sürede tamamlayınız.`
+      : `⚠️ *MESEM Veli Onayı Eksik* — ${rec.student_name} (${rec.business_name})\n\n1️⃣ Nasıl yapılır rehberini izleyin:\n${safeHref}\n\n2️⃣ Ardından e-MESEM'den onay işlemini tamamlayın:\n${emesemHref}\n\n👤 *Önemli:* 18 yaşından küçüklerde *öğrenci velisi*, 18 yaşından büyüklerde *öğrencinin kendisi* onay yapacaktır.\n\n⚠️ Veli onayı verilmemesi halinde devlet katkısı ödenmez ve sözleşme iptal edilebilir.`;
 
     const box = openModal(`
       <div class="card-header">
@@ -252,13 +256,190 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       </div>
       ${stepsHtml}
       <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:16px;">
-        <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn btn-primary">🎬 Rehberi İzle (${esc(displayUrl)}) ↗</a>
-        <a href="${emesemHref}" target="_blank" rel="noopener" class="btn btn-success">🌐 e-MESEM'e Git ↗</a>
+        <a href="https://wa.me/?text=${encodeURIComponent(waForwardMsg)}" target="_blank" rel="noopener" class="btn btn-whatsapp">📤 WhatsApp'tan İlet</a>
+        <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn btn-primary">🎬 Rehberi İzle ↗</a>
+        <a href="${emesemHref}" target="_blank" rel="noopener" class="btn btn-success">🌐 e-MESEM ↗</a>
         <button type="button" class="btn btn-outline" id="am-ok">Kapat</button>
       </div>
     `);
     box.querySelector("#am-close").onclick = closeModal;
     box.querySelector("#am-ok").onclick = closeModal;
+  }
+
+  async function openTeacherBusinessesModal() {
+    const box = openModal(`<div class="empty-state">İşletmeleriniz yükleniyor...</div>`, { wide: true });
+    let bizList = [];
+    let searchQ = "";
+    const shareLink = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school?.code || "")}`;
+
+    async function fetchList() {
+      const res = await apiFetch("/api/v1/teacher/businesses");
+      bizList = res.businesses || [];
+    }
+
+    function renderList() {
+      const needle = searchQ.trim().toLowerCase();
+      const filtered = needle
+        ? bizList.filter((u) => (u.full_name || "").toLowerCase().includes(needle) || (u.username || "").toLowerCase().includes(needle))
+        : bizList;
+
+      box.innerHTML = `
+        <div class="card-header">
+          <div>
+            <div class="card-title">🔑 İşletmelerimin Giriş Bilgileri & Şifreleri (${bizList.length})</div>
+            <div style="font-size:12px; color:var(--text-muted);">Yalnızca kendi sorumlu olduğunuz işletmelerin kullanıcı adını ve şifresini güncelleyebilirsiniz.</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" id="tb-close">✕</button>
+        </div>
+        <div style="margin-bottom:10px;">
+          <input class="input" id="tb-search" type="search" placeholder="🔍 İşletme adı veya kullanıcı adı ara..." value="${esc(searchQ)}" />
+        </div>
+        ${
+          filtered.length === 0
+            ? `<div class="empty-state" style="padding:24px;">Eşleşen işletme bulunamadı.</div>`
+            : `<div class="table-wrap" style="max-height:430px; overflow-y:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>İşletme Adı</th>
+                      <th>Kullanıcı Adı</th>
+                      <th>Şifre Durumu</th>
+                      <th style="text-align:right;">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filtered
+                      .map(
+                        (u) => `<tr>
+                          <td><strong>🏢 ${esc(u.full_name)}</strong></td>
+                          <td><code>${esc(u.username)}</code></td>
+                          <td>${u.must_change_password ? `<span class="badge badge-EKSIK">123456 (İlk giriş)</span>` : `<span class="badge badge-ONAYLANDI">Özel şifre</span>`}</td>
+                          <td style="text-align:right; white-space:nowrap;">
+                            <button type="button" class="btn btn-outline btn-sm" data-tb-edit="${u.id}">✏️ Düzenle</button>
+                            <button type="button" class="btn btn-outline btn-sm" data-tb-reset="${u.id}" title="Şifreyi 123456 yap">🔄 123456</button>
+                            <button type="button" class="btn btn-whatsapp btn-sm" data-tb-wa="${u.id}" title="Giriş bilgilerini WhatsApp ile paylaş">💬</button>
+                          </td>
+                        </tr>`
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      `;
+
+      box.querySelector("#tb-close").onclick = closeModal;
+      box.querySelector("#tb-search")?.addEventListener("input", (e) => {
+        searchQ = e.target.value;
+        renderList();
+        const inp = box.querySelector("#tb-search");
+        inp?.focus();
+        inp?.setSelectionRange(inp.value.length, inp.value.length);
+      });
+
+      box.querySelectorAll("[data-tb-reset]").forEach((btn) => {
+        btn.onclick = async () => {
+          const u = bizList.find((x) => Number(x.id) === Number(btn.dataset.tbReset));
+          if (!u) return;
+          if (!confirm(`'${u.full_name}' işletmesinin şifresi 123456 olarak sıfırlansın mı?`)) return;
+          try {
+            await apiFetch(`/api/v1/teacher/businesses/${u.id}`, {
+              method: "PUT",
+              body: JSON.stringify({ password: "123456", must_change_password: true }),
+            });
+            toast(`🔑 ${u.full_name} şifresi 123456 olarak sıfırlandı!`, "success");
+            await fetchList();
+            renderList();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      });
+
+      box.querySelectorAll("[data-tb-wa]").forEach((btn) => {
+        btn.onclick = () => {
+          const u = bizList.find((x) => Number(x.id) === Number(btn.dataset.tbWa));
+          if (!u) return;
+          const msg = [
+            `📲 *Dekont Yükleme Giriş Linki:*`,
+            shareLink,
+            ``,
+            `📢 *${user.school?.name || "Dekont Takip"} — Giriş Bilgileriniz*`,
+            `🏢 İşletme: ${u.full_name}`,
+            `🏫 Okul Kodu: *${user.school?.code || ""}*`,
+            `🔑 Kullanıcı Adı: *${u.username}*`,
+            u.must_change_password ? `🔒 İlk Giriş Şifresi: *123456*` : `🔒 Şifre: Daha önce belirlediğiniz şifre`,
+          ].join("\n");
+          const cleanPhone = String(u.phone || "").replace(/\D/g, "");
+          const waPhone = cleanPhone.length === 10 ? `90${cleanPhone}` : cleanPhone.startsWith("0") ? `9${cleanPhone}` : cleanPhone;
+          window.open(waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank", "noopener");
+        };
+      });
+
+      box.querySelectorAll("[data-tb-edit]").forEach((btn) => {
+        btn.onclick = () => {
+          const u = bizList.find((x) => Number(x.id) === Number(btn.dataset.tbEdit));
+          if (!u) return;
+          box.innerHTML = `
+            <div class="card-header">
+              <div>
+                <div class="card-title">✏️ İşletme Giriş Bilgilerini Güncelle</div>
+                <div style="font-size:12px; color:var(--text-muted);">🏢 ${esc(u.full_name)}</div>
+              </div>
+              <button class="btn btn-ghost btn-sm" id="tbe-back">← Listeye Dön</button>
+            </div>
+            <form id="tbe-form">
+              <div class="form-group">
+                <label class="form-label">Kullanıcı Adı</label>
+                <input class="input" name="username" value="${esc(u.username)}" required minlength="2" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Yeni Şifre (Değiştirmek istemiyorsanız boş bırakın)</label>
+                <input class="input" name="password" placeholder="Örn: 123456" minlength="4" />
+              </div>
+              <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:14px; cursor:pointer;">
+                <input type="checkbox" name="must_change_password" ${u.must_change_password ? "checked" : ""} />
+                <span>Bir sonraki girişte kendi yeni şifresini belirlesin</span>
+              </label>
+              <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn btn-outline" id="tbe-cancel">Vazgeç</button>
+                <button type="submit" class="btn btn-primary">💾 Kaydet</button>
+              </div>
+            </form>
+          `;
+          box.querySelector("#tbe-back").onclick = renderList;
+          box.querySelector("#tbe-cancel").onclick = renderList;
+          box.querySelector("#tbe-form").onsubmit = async (e) => {
+            e.preventDefault();
+            const f = e.target;
+            const payload = {
+              username: f.username.value.trim(),
+              must_change_password: f.must_change_password.checked,
+            };
+            if (f.password.value.trim()) payload.password = f.password.value.trim();
+            try {
+              await apiFetch(`/api/v1/teacher/businesses/${u.id}`, {
+                method: "PUT",
+                body: JSON.stringify(payload),
+              });
+              toast(`✅ ${u.full_name} giriş bilgileri güncellendi!`, "success");
+              await fetchList();
+              renderList();
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          };
+        };
+      });
+    }
+
+    try {
+      await fetchList();
+      renderList();
+    } catch (err) {
+      toast(err.message, "error");
+      closeModal();
+    }
   }
 
   function openShareListModal() {
@@ -281,7 +462,12 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       grouped.get(k).push(r);
     }
 
+    const shareLink = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school?.code || "")}`;
     const lines = [
+      `📲 *Dekont Yükleme Giriş Linki:*`,
+      `${shareLink}`,
+      `🏫 Okul Kodu: *${user.school?.code || ""}*`,
+      `────────────────────`,
       `📋 *${user.school?.name || "DEKONT TAKİP"} — DEKONT LİSTESİ*`,
       `👤 ${user.full_name}`,
       `📂 ${filterNames[state.statusFilter] || state.statusFilter}${state.month !== "ALL" ? ` (${state.month})` : ""} — *${list.length} öğrenci*`,
@@ -299,9 +485,6 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
         lines.push(`  ${idx++}. ${r.student_name} (${r.month}) | ${amtText} | ${stIcons[r.status] || r.status}${notePart}`);
       }
     }
-    const shareLink = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school?.code || "")}`;
-    lines.push(`\n────────────────────`);
-    lines.push(`📲 Dekont Yükleme Linki:\n${shareLink}`);
     const fullText = lines.join("\n");
 
     const box = openModal(`
@@ -663,6 +846,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               ${user.role !== "ISLETME" && state.periods.length > 0 ? `<select class="select" id="portal-period" title="Dönem / Geçmiş Arşiv">${periodOpts}</select>` : ""}
               <select class="select" id="portal-month">${monthOpts}</select>
               ${user.role !== "ISLETME" ? `<select class="select" id="portal-biz">${bizOpts}</select>` : ""}
+              ${user.role === "OGRETMEN" ? `<button type="button" class="btn btn-outline" id="portal-biz-passwords">🔑 İşletme Şifreleri</button>` : ""}
               ${user.role !== "ISLETME" ? `<button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi Paylaş</button>` : ""}
             </div>
           </div>
@@ -765,6 +949,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       state.month = "ALL";
       loadData();
     });
+    container.querySelector("#portal-biz-passwords")?.addEventListener("click", openTeacherBusinessesModal);
     container.querySelector("#portal-share-list")?.addEventListener("click", openShareListModal);
     container.querySelector("#portal-password")?.addEventListener("click", () => { if (onChangePassword) onChangePassword(); });
     container.querySelector("#portal-refresh")?.addEventListener("click", () => { loadData(); refreshNotifications(); });
