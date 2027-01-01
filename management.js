@@ -11,13 +11,14 @@ function buildPeriodFolderName(year, monthNum) {
 }
 
 export async function renderManagement(container, { user, months, periods = [], activePeriodId = null, selectedPeriodId = null, initialTab = "excel", onSchoolUpdated, onPeriodChanged, onDataChanged }) {
-  let subTab = initialTab; // excel | assign | drive | users | settings | schools
+  let subTab = initialTab; // excel | assign | approvals | drive | users | settings | schools
   let usersList = [];
   let userSearch = "";
   let userRoleFilter = "ALL";
   let assignData = { period_id: null, period_name: "", teachers: [], unassigned_count: 0, businesses: [] };
   let assignSearch = "";
   let assignFilter = "ALL"; // ALL | UNASSIGNED | teacherName
+  let approvalsData = { period_id: null, period_name: "", items: [] };
   let periodsList = [...(periods || [])];
   let curActivePeriodId = activePeriodId;
   let curSelectedPeriodId = selectedPeriodId || activePeriodId;
@@ -25,6 +26,15 @@ export async function renderManagement(container, { user, months, periods = [], 
   let driveStatus = null;
   let schoolsAll = [];
   let netInfo = null;
+
+  async function refreshApprovals() {
+    try {
+      const qs = curSelectedPeriodId && curSelectedPeriodId !== "ALL" ? `?period_id=${encodeURIComponent(curSelectedPeriodId)}` : "";
+      approvalsData = await apiFetch(`/api/v1/admin/approvals${qs}`);
+    } catch (_) {
+      approvalsData = { period_id: curSelectedPeriodId, period_name: "", items: [] };
+    }
+  }
 
   async function refreshAssignments() {
     try {
@@ -87,6 +97,7 @@ export async function renderManagement(container, { user, months, periods = [], 
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📅 Dönem & Excel</button>
             <button class="btn ${subTab === "assign" ? "btn-primary" : "btn-outline"}" data-mtab="assign">👨‍🏫 İşletme & Öğretmen</button>
+            <button class="btn ${subTab === "approvals" ? "btn-primary" : "btn-outline"}" data-mtab="approvals">⚠️ Veli / İşletme Onayı</button>
             <button class="btn ${subTab === "drive" ? "btn-primary" : "btn-outline"}" data-mtab="drive">☁️ Google Drive</button>
             <button class="btn ${subTab === "users" ? "btn-primary" : "btn-outline"}" data-mtab="users">👥 Kullanıcılar</button>
             <button class="btn ${subTab === "settings" ? "btn-primary" : "btn-outline"}" data-mtab="settings">⚙️ Okul & Mobil QR</button>
@@ -101,6 +112,7 @@ export async function renderManagement(container, { user, months, periods = [], 
       btn.addEventListener("click", async () => {
         subTab = btn.dataset.mtab;
         if (subTab === "assign") await refreshAssignments();
+        if (subTab === "approvals") await refreshApprovals();
         if (subTab === "drive") await refreshDrive();
         if (subTab === "users") await refreshUsers();
         if (subTab === "settings") await refreshSettings();
@@ -112,10 +124,190 @@ export async function renderManagement(container, { user, months, periods = [], 
     const body = container.querySelector("#mgmt-body");
     if (subTab === "excel") renderExcelTab(body);
     else if (subTab === "assign") renderAssignTab(body);
+    else if (subTab === "approvals") renderApprovalsTab(body);
     else if (subTab === "drive") renderDriveTab(body);
     else if (subTab === "users") renderUsersTab(body);
     else if (subTab === "settings") renderSettingsTab(body);
     else if (subTab === "schools") renderSchoolsTab(body);
+  }
+
+  function renderApprovalsTab(body) {
+    const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
+    const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const periodOpts = periodsList
+      .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
+      .join("");
+    const items = approvalsData.items || [];
+
+    body.innerHTML = `
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><div class="card-title">⚠️ Veli / İşletme Onayı Eksik Listesi Yükle</div></div>
+          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
+            Onayı eksik olan öğrencilerin adlarını aşağıya satır satır (veya Excel'den kopyalayıp) yapıştırın ya da e-MESEM <strong>.xls / .html</strong> dosyası seçin.
+            İşaretlenen öğrencilerin yanında öğretmen ve işletme ekranında tıklanabilir <strong>"- Veli onayı eksik !"</strong> / <strong>"- İşletme onayı eksik !"</strong> uyarısı görünür.
+          </p>
+          <form id="approvals-sync-form">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+              <div>
+                <label class="form-label">Hedef Dönem</label>
+                <select class="select" name="period_id" id="appr-period-select">${periodOpts}</select>
+              </div>
+              <div>
+                <label class="form-label">Eksik Onay Türü</label>
+                <select class="select" name="kind">
+                  <option value="parent">⚠️ Veli Onayı Eksik</option>
+                  <option value="business">🏢 İşletme Onayı Eksik</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Öğrenci İsimleri (Her satıra 1 öğrenci veya Excel'den yapıştırın)</label>
+              <textarea class="textarea" name="names_text" rows="7" placeholder="Örn:&#10;Devran BEBE&#10;Ali ŞAN&#10;Aras AY"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Veya e-MESEM (.xls / .html) Dosyası Seçin (Opsiyonel)</label>
+              <input type="file" name="file" accept=".xls,.html,.htm" class="input" />
+            </div>
+            <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; margin-bottom:12px; cursor:pointer;">
+              <input type="checkbox" name="clear_others" />
+              <span>Listede OLMAYAN diğer öğrencilerin bu onay eksiğini temizle (onaylandı yap)</span>
+            </label>
+            <button type="submit" class="btn btn-danger">⚠️ Eksik Onayları İşaretle</button>
+          </form>
+          <div id="approvals-sync-result" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">📋 Şu An Onayı Eksik İşaretli Öğrenciler (${items.length})</div>
+          </div>
+          ${
+            items.length === 0
+              ? `<div class="empty-state" style="padding:30px;">🎉 Bu dönemde onayı eksik işaretli öğrenci bulunmuyor.</div>`
+              : `<div class="table-wrap" style="max-height:480px; overflow-y:auto;">
+                  <table class="data-table">
+                    <thead><tr><th>Öğrenci / İşletme</th><th>Eksik Durumu</th><th style="text-align:right;">Kaldır</th></tr></thead>
+                    <tbody>
+                      ${items
+                        .map(
+                          (it) => `<tr>
+                            <td>
+                              <strong>${esc(it.student_name)}</strong> <span style="font-size:11.5px; color:var(--text-muted);">(${esc(it.month)})</span>
+                              <div style="font-size:11.5px; color:var(--text-muted);">${esc(it.business_name)}</div>
+                            </td>
+                            <td>
+                              ${it.parent_approval_missing ? `<span class="approval-alert-pill sm">Veli Onayı Eksik</span> ` : ""}
+                              ${it.business_approval_missing ? `<span class="approval-alert-pill sm biz">İşletme Onayı Eksik</span>` : ""}
+                            </td>
+                            <td style="text-align:right; white-space:nowrap;">
+                              ${it.parent_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="parent">✓ Veli Tamam</button> ` : ""}
+                              ${it.business_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="business">✓ İşletme Tamam</button>` : ""}
+                            </td>
+                          </tr>`
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    body.querySelector("#appr-period-select")?.addEventListener("change", async (e) => {
+      curSelectedPeriodId = Number(e.target.value);
+      await refreshApprovals();
+      renderApprovalsTab(body);
+    });
+
+    body.querySelector("#approvals-sync-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const entries = [];
+      const rawTxt = (f.names_text.value || "").trim();
+      if (rawTxt) {
+        for (const line of rawTxt.split(/\r?\n/)) {
+          const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
+          if (!cols.length) continue;
+          const firstNorm = cols[0].toLowerCase();
+          if (firstNorm.includes("ad soyad") || firstNorm.includes("öğrenci") || firstNorm.includes("isletme") || firstNorm.includes("işletme")) continue;
+          if (cols.length >= 2 && cols[0].length > cols[1].length && cols[0].includes("-")) {
+            entries.push({ business_name: cols[0], student_name: cols[1] });
+          } else {
+            entries.push({ student_name: cols[0] });
+          }
+        }
+      }
+      const chosenFile = f.file?.files?.[0];
+      if (chosenFile) {
+        const buf = await chosenFile.arrayBuffer();
+        let text = new TextDecoder("utf-8").decode(new Uint8Array(buf));
+        if (text.includes("\uFFFD")) {
+          try { text = new TextDecoder("windows-1254").decode(new Uint8Array(buf)); } catch (_) {}
+        }
+        const doc = new DOMParser().parseFromString(text, "text/html");
+        const table = doc.querySelector("table");
+        if (table) {
+          let stuIdx = 3;
+          for (const hr of table.querySelectorAll("thead tr")) {
+            const cells = Array.from(hr.querySelectorAll("th,td"));
+            const found = cells.findIndex((c) => (c.textContent || "").toLowerCase().includes("ad soyad") || (c.textContent || "").toLowerCase().includes("öğrenci"));
+            if (found >= 0) { stuIdx = found; break; }
+          }
+          for (const tr of table.querySelectorAll("tbody tr")) {
+            const tds = tr.querySelectorAll("td");
+            const nm = (tds[stuIdx]?.textContent || "").replace(/\s+/g, " ").trim();
+            if (nm) entries.push({ student_name: nm });
+          }
+        }
+      }
+      if (entries.length === 0) {
+        toast("Lütfen en az bir öğrenci adı yazın veya dosya seçin.", "warning");
+        return;
+      }
+      try {
+        const pid = Number(f.period_id.value || targetPeriodObj?.id || curActivePeriodId);
+        const res = await apiFetch("/api/v1/admin/sync-approvals", {
+          method: "POST",
+          body: JSON.stringify({
+            period_id: pid,
+            kind: f.kind.value,
+            entries,
+            clear_others: f.clear_others.checked,
+          }),
+        });
+        toast(`⚠️ ${res.matched_count} kayıt işaretlendi!`, "success");
+        await refreshApprovals();
+        onDataChanged();
+        renderApprovalsTab(body);
+        const rBox = body.querySelector("#approvals-sync-result");
+        if (rBox) {
+          rBox.innerHTML = `<div style="background:var(--success-soft); color:#065f46; padding:10px 12px; border-radius:8px; font-size:12.5px;">
+            ✅ <strong>${res.matched_count}</strong> öğrenci kaydı işaretlendi${res.cleared_count ? `, <strong>${res.cleared_count}</strong> temizlendi` : ""}.
+            ${res.unmatched_names?.length ? `<div style="margin-top:4px; color:#92400e;">⚠️ Eşleşmeyen isimler (${res.unmatched_names.length}): ${esc(res.unmatched_names.slice(0, 8).join(", "))}</div>` : ""}
+          </div>`;
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    body.querySelectorAll("[data-clear-appr]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const recId = Number(btn.dataset.clearAppr);
+        const payload = btn.dataset.clearKind === "business" ? { business_approval_missing: false } : { parent_approval_missing: false };
+        try {
+          await apiFetch(`/api/v1/records/${recId}`, { method: "PUT", body: JSON.stringify(payload) });
+          toast("✅ Onay eksik uyarısı kaldırıldı!", "success");
+          await refreshApprovals();
+          onDataChanged();
+          renderApprovalsTab(body);
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
   }
 
   function renderAssignTab(body) {
@@ -1726,6 +1918,8 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div class="form-group"><label class="form-label">İl / İlçe</label><input class="input" name="city" value="${esc(schoolSettings.city || "")}" /></div>
             <div class="form-group"><label class="form-label">Varsayılan Aktif Ay</label><input class="input" name="active_month" value="${esc(schoolSettings.active_month || "")}" placeholder="Örn: Aralık" /></div>
             <div class="form-group"><label class="form-label">💰 Varsayılan Net Asgari Ücret (TL)</label><input class="input" type="number" step="0.01" name="min_wage_net" value="${esc(schoolSettings.min_wage_net || 22104.67)}" /></div>
+            <div class="form-group"><label class="form-label">🔗 Veli Onayı Linki</label><input class="input" name="parent_approval_url" value="${esc(schoolSettings.parent_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
+            <div class="form-group"><label class="form-label">🔗 İşletme Onayı Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
             <div class="form-group">
               <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
               <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>
@@ -1777,6 +1971,8 @@ export async function renderManagement(container, { user, months, periods = [], 
             city: f.city.value,
             active_month: f.active_month.value,
             min_wage_net: parseFloat(f.min_wage_net?.value || "22104.67") || 22104.67,
+            parent_approval_url: f.parent_approval_url?.value?.trim() || "https://www.google.com.tr",
+            business_approval_url: f.business_approval_url?.value?.trim() || "https://www.google.com.tr",
             whatsapp_template: f.whatsapp_template.value,
             submission_open: f.submission_open.checked,
             auto_approve_enabled: f.auto_approve_enabled.checked,
@@ -1852,6 +2048,7 @@ export async function renderManagement(container, { user, months, periods = [], 
 
   await Promise.all([refreshSettings(), refreshPeriods()]);
   if (subTab === "assign") await refreshAssignments();
+  if (subTab === "approvals") await refreshApprovals();
   if (subTab === "drive") await refreshDrive();
   if (subTab === "users") await refreshUsers();
   if (subTab === "schools") await refreshSchools();

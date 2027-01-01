@@ -439,7 +439,11 @@ export function createReviewController({
         return `
           <div class="queue-item ${stCls} ${sel}" data-rec-id="${r.id}">
             <div class="queue-item-top">
-              <div class="queue-student">${esc(r.student_name)}</div>
+              <div class="queue-student">
+                ${esc(r.student_name)}
+                ${r.parent_approval_missing ? `<span class="approval-alert-pill sm">- Veli onayı eksik !</span>` : ""}
+                ${r.business_approval_missing ? `<span class="approval-alert-pill sm biz">- İşletme onayı eksik !</span>` : ""}
+              </div>
               <span class="queue-amount">${formatTL(r.expected_amount)}</span>
             </div>
             <div class="queue-biz">🏢 ${esc(r.business_name)}</div>
@@ -547,6 +551,8 @@ export function createReviewController({
           <h2>
             ${esc(rec.student_name)}
             ${statusBadge(rec.status)}
+            ${rec.parent_approval_missing ? `<span class="approval-alert-pill sm">- Veli onayı eksik !</span>` : ""}
+            ${rec.business_approval_missing ? `<span class="approval-alert-pill sm biz">- İşletme onayı eksik !</span>` : ""}
           </h2>
           <div class="viewer-sub">
             🏢 <strong>${esc(rec.business_name)}</strong> • 📅 ${esc(rec.month)} • 💰 <strong>${formatTL(rec.expected_amount)}</strong> • 👨‍🏫 ${esc(rec.teacher_name || "-")}
@@ -686,6 +692,16 @@ export function createReviewController({
             <div class="form-group"><label class="form-label">İşletme Telefon</label><input class="input" name="business_phone" value="${esc(rec.business_phone || "")}" /></div>
           </div>
           <div class="form-group"><label class="form-label">İdare Notu</label><input class="input" name="admin_note" value="${esc(rec.admin_note || "")}" /></div>
+          <div style="display:flex; gap:16px; flex-wrap:wrap; margin-bottom:14px; font-size:13px;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:#b91c1c; font-weight:700;">
+              <input type="checkbox" name="parent_approval_missing" ${rec.parent_approval_missing ? "checked" : ""} />
+              <span>⚠️ Veli Onayı Eksik</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:#9a3412; font-weight:700;">
+              <input type="checkbox" name="business_approval_missing" ${rec.business_approval_missing ? "checked" : ""} />
+              <span>🏢 İşletme Onayı Eksik</span>
+            </label>
+          </div>
           <button type="submit" class="btn btn-primary" style="width:100%;">💾 Kaydı Güncelle</button>
         </form>
       `);
@@ -704,6 +720,8 @@ export function createReviewController({
               teacher_name: f.teacher_name.value.trim(),
               business_phone: f.business_phone.value.trim(),
               admin_note: f.admin_note.value.trim(),
+              parent_approval_missing: f.parent_approval_missing.checked,
+              business_approval_missing: f.business_approval_missing.checked,
             }),
           });
           invalidateRecordCache(rec.id);

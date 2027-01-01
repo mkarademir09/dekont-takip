@@ -174,6 +174,52 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     });
   }
 
+  function openApprovalInfoModal(rec, kind) {
+    const isBiz = kind === "business";
+    const rawUrl = (isBiz ? user.school?.business_approval_url : user.school?.parent_approval_url) || "https://www.google.com.tr";
+    const safeHref = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const displayUrl = rawUrl.replace(/^https?:\/\//i, "");
+    const title = isBiz ? "🏢 İşletme Onayı Eksik!" : "⚠️ Veli Onayı Eksik!";
+    const bodyHtml = isBiz
+      ? `
+        <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
+          <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a>
+          linkine tıklayarak <strong>işletme yetkilisi</strong> tarafından <strong>işletme onayının</strong> verilmesini sağlayın.
+        </p>
+        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13.5px; line-height:1.6; margin-bottom:14px;">
+          <strong>⚠️ Önemli Uyarı:</strong> İşletme onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
+        </div>
+        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen işletme onayının yapılmasını sağlayın!</p>
+      `
+      : `
+        <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
+          <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a>
+          linkine tıklayarak <strong>öğrenci velisi / öğrenci 18 yaş durumuna göre veli onayı</strong> verilmesini sağlayın.
+        </p>
+        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13.5px; line-height:1.6; margin-bottom:14px;">
+          <strong>⚠️ Önemli Uyarı:</strong> Veli onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
+        </div>
+        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen veli onayının yapılmasını sağlayın!</p>
+      `;
+
+    const box = openModal(`
+      <div class="card-header">
+        <div>
+          <div class="card-title" style="color:#b91c1c;">${title}</div>
+          <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">👤 <strong>${esc(rec.student_name)}</strong> • 🏢 ${esc(rec.business_name)}</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="am-close">✕</button>
+      </div>
+      ${bodyHtml}
+      <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:16px;">
+        <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Onay Sayfasına Git (${esc(displayUrl)}) ↗</a>
+        <button type="button" class="btn btn-outline" id="am-ok">Anladım / Kapat</button>
+      </div>
+    `);
+    box.querySelector("#am-close").onclick = closeModal;
+    box.querySelector("#am-ok").onclick = closeModal;
+  }
+
   function openShareListModal() {
     const list = visibleRecords();
     if (list.length === 0) {
@@ -547,7 +593,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               ${user.role !== "ISLETME" && state.periods.length > 0 ? `<select class="select" id="portal-period" title="Dönem / Geçmiş Arşiv">${periodOpts}</select>` : ""}
               <select class="select" id="portal-month">${monthOpts}</select>
               ${user.role !== "ISLETME" ? `<select class="select" id="portal-biz">${bizOpts}</select>` : ""}
-              <button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi Paylaş</button>
+              ${user.role !== "ISLETME" ? `<button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi Paylaş</button>` : ""}
             </div>
           </div>
 
@@ -572,7 +618,11 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                         <div class="student-card ${cls}" data-card-id="${r.id}">
                           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
                             <div>
-                              <div style="font-size:15.5px; font-weight:800;">${esc(r.student_name)}</div>
+                              <div style="font-size:15.5px; font-weight:800; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                                <span>${esc(r.student_name)}</span>
+                                ${r.parent_approval_missing ? `<button type="button" class="approval-alert-pill" data-approval-rec="${r.id}" data-approval-kind="parent" title="Detay ve onay linki için tıklayın">- Veli onayı eksik !</button>` : ""}
+                                ${r.business_approval_missing ? `<button type="button" class="approval-alert-pill biz" data-approval-rec="${r.id}" data-approval-kind="business" title="Detay ve onay linki için tıklayın">- İşletme onayı eksik !</button>` : ""}
+                              </div>
                               <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">🏢 ${esc(r.business_name)}</div>
                             </div>
                             ${statusBadge(r.status)}
@@ -664,6 +714,14 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     container.querySelector("#portal-biz")?.addEventListener("change", (e) => {
       state.business = e.target.value;
       loadData();
+    });
+
+    container.querySelectorAll("[data-approval-rec]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const rec = state.records.find((r) => r.id === Number(btn.dataset.approvalRec));
+        if (rec) openApprovalInfoModal(rec, btn.dataset.approvalKind);
+      });
     });
 
     container.querySelectorAll("[data-view-rec]").forEach((btn) => {

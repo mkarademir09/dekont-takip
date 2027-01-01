@@ -1404,3 +1404,37 @@ button {
   padding: 10px 14px;
   margin-bottom: 12px;
 }
+
+/* ============ PARENT / BUSINESS APPROVAL MISSING PILLS ============ */
+.approval-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1.5px solid #fca5a5;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.12s, background 0.12s;
+  white-space: nowrap;
+}
+.approval-alert-pill:hover {
+  background: #fee2e2;
+  transform: translateY(-1px);
+}
+.approval-alert-pill.biz {
+  background: #fff7ed;
+  color: #9a3412;
+  border-color: #fdba74;
+}
+.approval-alert-pill.biz:hover {
+  background: #ffedd5;
+}
+.approval-alert-pill.sm {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  margin-left: 4px;
+}

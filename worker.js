@@ -272,6 +272,8 @@ function serializeSchool(s) {
     drive_email: s.drive_email || "",
     whatsapp_template: s.whatsapp_template || "",
     min_wage_net: Number(s.min_wage_net || 22104.67),
+    parent_approval_url: s.parent_approval_url || "https://www.google.com.tr",
+    business_approval_url: s.business_approval_url || "https://www.google.com.tr",
   };
 }
 
@@ -770,6 +772,18 @@ async function ensureSchemaUpgrades(env) {
   try {
     await env.DB.prepare("ALTER TABLE schools ADD COLUMN min_wage_net REAL NOT NULL DEFAULT 22104.67").run();
   } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN parent_approval_url TEXT NOT NULL DEFAULT 'https://www.google.com.tr'").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN business_approval_url TEXT NOT NULL DEFAULT 'https://www.google.com.tr'").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN parent_approval_missing INTEGER NOT NULL DEFAULT 0").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN business_approval_missing INTEGER NOT NULL DEFAULT 0").run();
+  } catch {}
   _schemaChecked = true;
 }
 
@@ -1088,6 +1102,8 @@ async function attachSummaries(env, records) {
     const autoReady = active.some((f) => parseJsonSafe(f.verification_json)?.all_passed === true);
     return {
       ...rec,
+      parent_approval_missing: Boolean(rec.parent_approval_missing),
+      business_approval_missing: Boolean(rec.business_approval_missing),
       active_file_count: active.length,
       rejected_file_count: rejected.length,
       amount_signal: hasMatch ? "MATCH" : hasMismatch ? "MISMATCH" : "UNKNOWN",
@@ -1870,10 +1886,12 @@ export default {
         const teacherName = b.teacher_name !== undefined ? String(b.teacher_name).trim() : rec.teacher_name;
         const bizPhone = b.business_phone !== undefined ? String(b.business_phone).trim() : rec.business_phone;
         const adminNote = b.admin_note !== undefined ? String(b.admin_note).trim() : rec.admin_note;
+        const parentMissing = b.parent_approval_missing !== undefined ? (b.parent_approval_missing ? 1 : 0) : Number(rec.parent_approval_missing || 0);
+        const bizMissing = b.business_approval_missing !== undefined ? (b.business_approval_missing ? 1 : 0) : Number(rec.business_approval_missing || 0);
 
         await env.DB.prepare(
-          "UPDATE receipt_records SET student_name=?, business_name=?, month=?, expected_amount=?, teacher_name=?, business_phone=?, admin_note=?, updated_at=datetime('now') WHERE id=?"
-        ).bind(studentName, businessName, monthVal, isNaN(expectedAmount) ? 0 : expectedAmount, teacherName, bizPhone, adminNote, recId).run();
+          "UPDATE receipt_records SET student_name=?, business_name=?, month=?, expected_amount=?, teacher_name=?, business_phone=?, admin_note=?, parent_approval_missing=?, business_approval_missing=?, updated_at=datetime('now') WHERE id=?"
+        ).bind(studentName, businessName, monthVal, isNaN(expectedAmount) ? 0 : expectedAmount, teacherName, bizPhone, adminNote, parentMissing, bizMissing, recId).run();
         await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'EDIT_RECORD', ?)")
           .bind(school.id, recId, user.full_name, user.role, `Kayıt güncellendi: ${studentName} • ${monthVal} • ${expectedAmount} TL`).run();
 
@@ -2545,6 +2563,88 @@ export default {
         return jsonResp({ status: "ok", updated_count: updatedCount, created_teacher: createdTeacher }, 200, request, env);
       }
 
+      // ----- ADMIN: PARENT & BUSINESS APPROVAL MISSING SYNC -----
+      if (path === "/api/v1/admin/approvals" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const reqPid = url.searchParams.get("period_id");
+        const targetPeriod = (reqPid && /^\d+$/.test(reqPid))
+          ? (periods.find((p) => p.id === Number(reqPid)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+        const flagged = (await env.DB.prepare(
+          "SELECT id, student_name, business_name, teacher_name, month, parent_approval_missing, business_approval_missing FROM receipt_records WHERE school_id=? AND period_id=? AND (parent_approval_missing=1 OR business_approval_missing=1) ORDER BY student_name ASC"
+        ).bind(school.id, targetPid).all()).results || [];
+        return jsonResp({
+          period_id: targetPid,
+          period_name: targetPeriod?.name || "",
+          items: flagged.map((r) => ({
+            ...r,
+            parent_approval_missing: Boolean(r.parent_approval_missing),
+            business_approval_missing: Boolean(r.business_approval_missing),
+          })),
+        }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/sync-approvals" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const kind = String(b.kind || "parent"); // "parent" | "business"
+        const col = kind === "business" ? "business_approval_missing" : "parent_approval_missing";
+        const clearOthers = Boolean(b.clear_others);
+        const entries = Array.isArray(b.entries) ? b.entries : [];
+
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPid = (b.period_id && /^\d+$/.test(String(b.period_id)))
+          ? Number(b.period_id)
+          : activePeriod?.id;
+
+        const targetRecs = (await env.DB.prepare(
+          "SELECT id, student_name, business_name, parent_approval_missing, business_approval_missing FROM receipt_records WHERE school_id=? AND period_id=?"
+        ).bind(school.id, targetPid).all()).results || [];
+
+        const matchedRecIds = new Set();
+        const unmatchedNames = [];
+
+        for (const item of entries) {
+          const sNorm = trNormKey(typeof item === "string" ? item : item.student_name);
+          const bNorm = typeof item === "object" && item.business_name ? trNormKey(item.business_name) : "";
+          if (!sNorm) continue;
+          const hits = targetRecs.filter((r) => {
+            if (trNormKey(r.student_name) !== sNorm) return false;
+            if (bNorm && trNormKey(r.business_name) !== bNorm) return false;
+            return true;
+          });
+          if (hits.length === 0) {
+            unmatchedNames.push(typeof item === "string" ? item : item.student_name);
+          } else {
+            for (const h of hits) matchedRecIds.add(h.id);
+          }
+        }
+
+        const stmts = [];
+        let clearedCount = 0;
+        for (const r of targetRecs) {
+          const shouldFlag = matchedRecIds.has(r.id) ? 1 : (clearOthers ? 0 : Number(r[col] || 0));
+          if (shouldFlag !== Number(r[col] || 0)) {
+            if (shouldFlag === 0) clearedCount++;
+            stmts.push(env.DB.prepare(`UPDATE receipt_records SET ${col}=?, updated_at=datetime('now') WHERE id=?`).bind(shouldFlag, r.id));
+          }
+        }
+        for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'SYNC_APPROVALS', ?)")
+          .bind(school.id, user.full_name, user.role, `${kind === "business" ? "İşletme" : "Veli"} onayı eksik listesi güncellendi: ${matchedRecIds.size} kayıt işaretlendi${clearedCount ? `, ${clearedCount} temizlendi` : ""}.`).run();
+
+        return jsonResp({
+          status: "ok",
+          kind,
+          matched_count: matchedRecIds.size,
+          cleared_count: clearedCount,
+          unmatched_names: unmatchedNames,
+        }, 200, request, env);
+      }
+
       // ----- ADMIN: SCHOOL, USERS, BULK JSON IMPORT -----
       if (path === "/api/v1/admin/school" && method === "GET") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
@@ -2564,7 +2664,9 @@ export default {
             pay_day_start = COALESCE(?, pay_day_start),
             pay_day_end = COALESCE(?, pay_day_end),
             whatsapp_template = COALESCE(?, whatsapp_template),
-            min_wage_net = COALESCE(?, min_wage_net)
+            min_wage_net = COALESCE(?, min_wage_net),
+            parent_approval_url = COALESCE(?, parent_approval_url),
+            business_approval_url = COALESCE(?, business_approval_url)
            WHERE id=?`
         ).bind(
           b.name ?? null, b.city ?? null,
@@ -2573,6 +2675,8 @@ export default {
           typeof b.auto_approve_enabled === "boolean" ? (b.auto_approve_enabled ? 1 : 0) : null,
           b.pay_day_start ?? null, b.pay_day_end ?? null, b.whatsapp_template ?? null,
           b.min_wage_net !== undefined && !isNaN(Number(b.min_wage_net)) && Number(b.min_wage_net) > 0 ? Number(b.min_wage_net) : null,
+          b.parent_approval_url !== undefined ? String(b.parent_approval_url).trim() : null,
+          b.business_approval_url !== undefined ? String(b.business_approval_url).trim() : null,
           school.id
         ).run();
         const updated = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();
