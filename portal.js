@@ -179,17 +179,17 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     const rawUrl = (isBiz ? user.school?.business_approval_url : user.school?.parent_approval_url) || "https://www.google.com.tr";
     const safeHref = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     const displayUrl = rawUrl.replace(/^https?:\/\//i, "");
-    const title = isBiz ? "🏢 İşletme Onayı Eksik!" : "⚠️ Veli Onayı Eksik!";
+    const title = isBiz ? "🛠️ Usta Öğretici Onayı Eksik!" : "⚠️ Veli Onayı Eksik!";
     const bodyHtml = isBiz
       ? `
         <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
           <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a>
-          linkine tıklayarak <strong>işletme yetkilisi</strong> tarafından <strong>işletme onayının</strong> verilmesini sağlayın.
+          linkine tıklayarak <strong>işletme / usta öğretici</strong> kaydının onaylanmasını sağlayın.
         </p>
         <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13.5px; line-height:1.6; margin-bottom:14px;">
-          <strong>⚠️ Önemli Uyarı:</strong> İşletme onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
+          <strong>⚠️ Önemli Uyarı:</strong> Usta öğretici / işletme onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
         </div>
-        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen işletme onayının yapılmasını sağlayın!</p>
+        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen usta öğretici onayının yapılmasını sağlayın!</p>
       `
       : `
         <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
@@ -621,7 +621,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                               <div style="font-size:15.5px; font-weight:800; display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
                                 <span>${esc(r.student_name)}</span>
                                 ${r.parent_approval_missing ? `<button type="button" class="approval-alert-pill" data-approval-rec="${r.id}" data-approval-kind="parent" title="Detay ve onay linki için tıklayın">- Veli onayı eksik !</button>` : ""}
-                                ${r.business_approval_missing ? `<button type="button" class="approval-alert-pill biz" data-approval-rec="${r.id}" data-approval-kind="business" title="Detay ve onay linki için tıklayın">- İşletme onayı eksik !</button>` : ""}
+                                ${r.business_approval_missing ? `<button type="button" class="approval-alert-pill biz" data-approval-rec="${r.id}" data-approval-kind="business" title="Detay ve onay linki için tıklayın">- Usta öğretici onayı eksik !</button>` : ""}
                               </div>
                               <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">🏢 ${esc(r.business_name)}</div>
                             </div>

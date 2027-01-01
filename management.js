@@ -97,7 +97,7 @@ export async function renderManagement(container, { user, months, periods = [], 
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📅 Dönem & Excel</button>
             <button class="btn ${subTab === "assign" ? "btn-primary" : "btn-outline"}" data-mtab="assign">👨‍🏫 İşletme & Öğretmen</button>
-            <button class="btn ${subTab === "approvals" ? "btn-primary" : "btn-outline"}" data-mtab="approvals">⚠️ Veli / İşletme Onayı</button>
+            <button class="btn ${subTab === "approvals" ? "btn-primary" : "btn-outline"}" data-mtab="approvals">⚠️ Veli / Usta Öğr. Onayı</button>
             <button class="btn ${subTab === "drive" ? "btn-primary" : "btn-outline"}" data-mtab="drive">☁️ Google Drive</button>
             <button class="btn ${subTab === "users" ? "btn-primary" : "btn-outline"}" data-mtab="users">👥 Kullanıcılar</button>
             <button class="btn ${subTab === "settings" ? "btn-primary" : "btn-outline"}" data-mtab="settings">⚙️ Okul & Mobil QR</button>
@@ -138,82 +138,179 @@ export async function renderManagement(container, { user, months, periods = [], 
       .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
       .join("");
     const items = approvalsData.items || [];
+    const parentCnt = items.filter((x) => x.parent_approval_missing).length;
+    const ustaCnt = items.filter((x) => x.business_approval_missing).length;
 
     body.innerHTML = `
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-header"><div class="card-title">⚠️ Veli / İşletme Onayı Eksik Listesi Yükle</div></div>
-          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
-            Onayı eksik olan öğrencilerin adlarını aşağıya satır satır (veya Excel'den kopyalayıp) yapıştırın ya da e-MESEM <strong>.xls / .html</strong> dosyası seçin.
-            İşaretlenen öğrencilerin yanında öğretmen ve işletme ekranında tıklanabilir <strong>"- Veli onayı eksik !"</strong> / <strong>"- İşletme onayı eksik !"</strong> uyarısı görünür.
-          </p>
-          <form id="approvals-sync-form">
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
-              <div>
-                <label class="form-label">Hedef Dönem</label>
-                <select class="select" name="period_id" id="appr-period-select">${periodOpts}</select>
-              </div>
-              <div>
-                <label class="form-label">Eksik Onay Türü</label>
-                <select class="select" name="kind">
-                  <option value="parent">⚠️ Veli Onayı Eksik</option>
-                  <option value="business">🏢 İşletme Onayı Eksik</option>
-                </select>
-              </div>
+      <div class="card" style="margin-bottom:16px; padding:14px 18px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <div class="card-title">⚠️ e-MESEM Veli Onayı & Usta Öğretici Onayı Eksik Yönetimi</div>
+            <div style="font-size:12.5px; color:var(--text-muted);">
+              e-MESEM'den indirdiğiniz <strong>Veli Onayı Eksik (.xls)</strong> ve <strong>Usta Öğretici Eksik (.xls)</strong> dosyalarını aşağıdan tek tıkla yükleyin. Sistem yalnızca <strong>Öğrenci + İşletme</strong> eşleşen aktif sözleşmeleri işaretler ve eski reddedilmiş işletmelerden yanlış uyarı oluşturmaz.
             </div>
-            <div class="form-group">
-              <label class="form-label">Öğrenci İsimleri (Her satıra 1 öğrenci veya Excel'den yapıştırın)</label>
-              <textarea class="textarea" name="names_text" rows="7" placeholder="Örn:&#10;Devran BEBE&#10;Ali ŞAN&#10;Aras AY"></textarea>
-            </div>
-            <div class="form-group">
-              <label class="form-label">Veya e-MESEM (.xls / .html) Dosyası Seçin (Opsiyonel)</label>
-              <input type="file" name="file" accept=".xls,.html,.htm" class="input" />
-            </div>
-            <label style="display:flex; align-items:center; gap:8px; font-size:12.5px; margin-bottom:12px; cursor:pointer;">
-              <input type="checkbox" name="clear_others" />
-              <span>Listede OLMAYAN diğer öğrencilerin bu onay eksiğini temizle (onaylandı yap)</span>
-            </label>
-            <button type="submit" class="btn btn-danger">⚠️ Eksik Onayları İşaretle</button>
-          </form>
-          <div id="approvals-sync-result" style="margin-top:10px;"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title">📋 Şu An Onayı Eksik İşaretli Öğrenciler (${items.length})</div>
           </div>
-          ${
-            items.length === 0
-              ? `<div class="empty-state" style="padding:30px;">🎉 Bu dönemde onayı eksik işaretli öğrenci bulunmuyor.</div>`
-              : `<div class="table-wrap" style="max-height:480px; overflow-y:auto;">
-                  <table class="data-table">
-                    <thead><tr><th>Öğrenci / İşletme</th><th>Eksik Durumu</th><th style="text-align:right;">Kaldır</th></tr></thead>
-                    <tbody>
-                      ${items
-                        .map(
-                          (it) => `<tr>
-                            <td>
-                              <strong>${esc(it.student_name)}</strong> <span style="font-size:11.5px; color:var(--text-muted);">(${esc(it.month)})</span>
-                              <div style="font-size:11.5px; color:var(--text-muted);">${esc(it.business_name)}</div>
-                            </td>
-                            <td>
-                              ${it.parent_approval_missing ? `<span class="approval-alert-pill sm">Veli Onayı Eksik</span> ` : ""}
-                              ${it.business_approval_missing ? `<span class="approval-alert-pill sm biz">İşletme Onayı Eksik</span>` : ""}
-                            </td>
-                            <td style="text-align:right; white-space:nowrap;">
-                              ${it.parent_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="parent">✓ Veli Tamam</button> ` : ""}
-                              ${it.business_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="business">✓ İşletme Tamam</button>` : ""}
-                            </td>
-                          </tr>`
-                        )
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>`
-          }
+          <select class="select" id="appr-period-select" style="width:240px;">${periodOpts}</select>
         </div>
       </div>
+
+      <div class="grid-2">
+        <div class="card" style="border-color:#fecaca; background:linear-gradient(180deg,#ffffff,#fef2f2);">
+          <div class="card-header">
+            <div class="card-title" style="color:#b91c1c;">⚠️ 1. Veli Onayı Eksik Listesi (e-MESEM .xls)</div>
+            <span class="badge badge-RET">${parentCnt} kayıt</span>
+          </div>
+          <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+            e-MESEM'deki <code>rgVeliOnay</code> tablosunu (<strong>.xls / .html</strong>) seçin. Her yeni yüklemede onaylananların uyarısı otomatik temizlenir.
+          </p>
+          <form id="form-upload-parent-appr">
+            <div class="form-group">
+              <input type="file" name="file" accept=".xls,.html,.htm" class="input" required />
+            </div>
+            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; margin-bottom:10px; cursor:pointer;">
+              <input type="checkbox" name="clear_others" checked />
+              <span>Listede olmayan öğrencilerin veli onayı eksiğini temizle (onaylandı yap)</span>
+            </label>
+            <button type="submit" class="btn btn-danger" style="width:100%;">⚠️ Veli Onayı Eksik Listesini Yükle</button>
+          </form>
+          <div id="res-parent-appr" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="card" style="border-color:#fed7aa; background:linear-gradient(180deg,#ffffff,#fff7ed);">
+          <div class="card-header">
+            <div class="card-title" style="color:#9a3412;">🛠️ 2. Usta Öğretici Onayı Eksik Listesi (e-MESEM .xls)</div>
+            <span class="badge badge-EKSIK">${ustaCnt} kayıt</span>
+          </div>
+          <p style="font-size:12px; color:var(--text-muted); margin-bottom:10px;">
+            e-MESEM'deki <code>rgUStaOgreticiEksikOgrenci</code> tablosunu (<strong>.xls / .html</strong>) seçin. Her yeni yüklemede onaylananların uyarısı otomatik temizlenir.
+          </p>
+          <form id="form-upload-usta-appr">
+            <div class="form-group">
+              <input type="file" name="file" accept=".xls,.html,.htm" class="input" required />
+            </div>
+            <label style="display:flex; align-items:center; gap:7px; font-size:12.5px; margin-bottom:10px; cursor:pointer;">
+              <input type="checkbox" name="clear_others" checked />
+              <span>Listede olmayan öğrencilerin usta öğretici eksiğini temizle (onaylandı yap)</span>
+            </label>
+            <button type="submit" class="btn btn-warning" style="width:100%;">🛠️ Usta Öğretici Eksik Listesini Yükle</button>
+          </form>
+          <div id="res-usta-appr" style="margin-top:10px;"></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:16px;">
+        <div class="card-header">
+          <div class="card-title">📋 Şu An Onayı Eksik İşaretli Öğrenciler (${items.length})</div>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-manual-appr-modal">➕ Elle İsim Yapıştırarak Ekle</button>
+        </div>
+        ${
+          items.length === 0
+            ? `<div class="empty-state" style="padding:28px;">🎉 Bu dönemde onayı eksik işaretli öğrenci bulunmuyor.</div>`
+            : `<div class="table-wrap" style="max-height:460px; overflow-y:auto;">
+                <table class="data-table">
+                  <thead><tr><th>Öğrenci / İşletme</th><th>Öğretmen</th><th>Eksik Durumu</th><th style="text-align:right;">Onaylandı (Kaldır)</th></tr></thead>
+                  <tbody>
+                    ${items
+                      .map(
+                        (it) => `<tr>
+                          <td>
+                            <strong>${esc(it.student_name)}</strong> <span style="font-size:11.5px; color:var(--text-muted);">(${esc(it.month)})</span>
+                            <div style="font-size:11.5px; color:var(--text-muted);">${esc(it.business_name)}</div>
+                          </td>
+                          <td style="font-size:12px;">${esc(it.teacher_name || "-")}</td>
+                          <td>
+                            ${it.parent_approval_missing ? `<span class="approval-alert-pill sm">Veli Onayı Eksik</span> ` : ""}
+                            ${it.business_approval_missing ? `<span class="approval-alert-pill sm biz">Usta Öğr. Onayı Eksik</span>` : ""}
+                          </td>
+                          <td style="text-align:right; white-space:nowrap;">
+                            ${it.parent_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="parent">✓ Veli Tamam</button> ` : ""}
+                            ${it.business_approval_missing ? `<button type="button" class="btn btn-outline btn-sm" data-clear-appr="${it.id}" data-clear-kind="business">✓ Usta Öğr. Tamam</button>` : ""}
+                          </td>
+                        </tr>`
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
     `;
+
+    async function parseEmesemApprovalHtmlFile(file) {
+      const buf = await file.arrayBuffer();
+      let text = new TextDecoder("utf-8").decode(new Uint8Array(buf));
+      if (text.includes("\uFFFD")) {
+        try { text = new TextDecoder("windows-1254").decode(new Uint8Array(buf)); } catch (_) {}
+      }
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      const table = doc.querySelector("#rgVeliOnay_ctl00") || doc.querySelector("#rgUStaOgreticiEksikOgrenci_ctl00") || doc.querySelector("table");
+      if (!table) throw new Error("Dosyada geçerli bir e-MESEM tablosu bulunamadı.");
+
+      let stuIdx = -1, bizIdx = -1, statusIdx = -1;
+      for (const hr of table.querySelectorAll("thead tr")) {
+        const cells = Array.from(hr.querySelectorAll("th,td"));
+        cells.forEach((c, idx) => {
+          const n = (c.textContent || "").toLowerCase().trim();
+          if (n.includes("ad soyad") && stuIdx < 0) stuIdx = idx;
+          else if ((n === "işletme" || n.includes("işletme adı") || n.includes("isletme")) && bizIdx < 0) bizIdx = idx;
+          else if ((n.includes("veli onay") || n.includes("durum")) && statusIdx < 0) statusIdx = idx;
+        });
+        if (stuIdx >= 0) break;
+      }
+      if (stuIdx < 0) stuIdx = 3;
+
+      const entries = [];
+      for (const tr of table.querySelectorAll("tbody tr")) {
+        const tds = tr.querySelectorAll("td");
+        if (tds.length <= stuIdx) continue;
+        const stTxt = statusIdx >= 0 ? (tds[statusIdx]?.textContent || "").toLowerCase() : "";
+        // Skip explicitly rejected old transfers if status column says Reddedildi
+        if (stTxt.includes("reddedildi")) continue;
+        const student_name = (tds[stuIdx]?.textContent || "").replace(/\s+/g, " ").trim();
+        const business_name = bizIdx >= 0 ? (tds[bizIdx]?.textContent || "").replace(/\s+/g, " ").trim() : "";
+        if (!student_name) continue;
+        entries.push({ student_name, business_name });
+      }
+      if (!entries.length) throw new Error("Tabloda onay bekleyen öğrenci satırı bulunamadı.");
+      return entries;
+    }
+
+    async function handleApprovalFileSubmit(form, kind, resSel) {
+      const file = form.file?.files?.[0];
+      if (!file) return;
+      const btn = form.querySelector('button[type="submit"]');
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "İşleniyor...";
+      try {
+        const entries = await parseEmesemApprovalHtmlFile(file);
+        const pid = Number(body.querySelector("#appr-period-select")?.value || targetPeriodObj?.id || curActivePeriodId);
+        const res = await apiFetch("/api/v1/admin/sync-approvals", {
+          method: "POST",
+          body: JSON.stringify({
+            period_id: pid,
+            kind,
+            entries,
+            clear_others: form.clear_others.checked,
+          }),
+        });
+        toast(`✅ ${res.matched_count} öğrenci kaydı işaretlendi!`, "success");
+        await refreshApprovals();
+        onDataChanged();
+        renderApprovalsTab(body);
+        const rBox = body.querySelector(resSel);
+        if (rBox) {
+          rBox.innerHTML = `<div style="background:var(--success-soft); color:#065f46; padding:10px 12px; border-radius:8px; font-size:12px;">
+            ✅ <strong>${res.matched_count}</strong> kayıt işaretlendi${res.cleared_count ? `, <strong>${res.cleared_count}</strong> onaylanan temizlendi` : ""}.
+            ${res.unmatched_names?.length ? `<div style="margin-top:4px; color:#92400e;">ℹ️ Bu dönem maaş listesinde yer almayan ${res.unmatched_names.length} öğrenci atlandı.</div>` : ""}
+          </div>`;
+        }
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = origTxt;
+      }
+    }
 
     body.querySelector("#appr-period-select")?.addEventListener("change", async (e) => {
       curSelectedPeriodId = Number(e.target.value);
@@ -221,76 +318,57 @@ export async function renderManagement(container, { user, months, periods = [], 
       renderApprovalsTab(body);
     });
 
-    body.querySelector("#approvals-sync-form")?.addEventListener("submit", async (e) => {
+    body.querySelector("#form-upload-parent-appr")?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const f = e.target;
-      const entries = [];
-      const rawTxt = (f.names_text.value || "").trim();
-      if (rawTxt) {
-        for (const line of rawTxt.split(/\r?\n/)) {
-          const cols = line.split("\t").map((c) => c.trim()).filter(Boolean);
-          if (!cols.length) continue;
-          const firstNorm = cols[0].toLowerCase();
-          if (firstNorm.includes("ad soyad") || firstNorm.includes("öğrenci") || firstNorm.includes("isletme") || firstNorm.includes("işletme")) continue;
-          if (cols.length >= 2 && cols[0].length > cols[1].length && cols[0].includes("-")) {
-            entries.push({ business_name: cols[0], student_name: cols[1] });
-          } else {
-            entries.push({ student_name: cols[0] });
-          }
+      await handleApprovalFileSubmit(e.target, "parent", "#res-parent-appr");
+    });
+
+    body.querySelector("#form-upload-usta-appr")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await handleApprovalFileSubmit(e.target, "business", "#res-usta-appr");
+    });
+
+    body.querySelector("#btn-manual-appr-modal")?.addEventListener("click", () => {
+      const box = openModal(`
+        <div class="card-header">
+          <div class="card-title">➕ Elle İsim Yapıştırarak Eksik Onay İşaretle</div>
+          <button class="btn btn-ghost btn-sm" id="ma-close">✕</button>
+        </div>
+        <form id="ma-form">
+          <div class="form-group">
+            <label class="form-label">Eksik Onay Türü</label>
+            <select class="select" name="kind">
+              <option value="parent">⚠️ Veli Onayı Eksik</option>
+              <option value="business">🛠️ Usta Öğretici Onayı Eksik</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Öğrenci İsimleri (Her satıra 1 öğrenci)</label>
+            <textarea class="textarea" name="names" rows="6" placeholder="Devran BEBE&#10;Ali ŞAN" required></textarea>
+          </div>
+          <button type="submit" class="btn btn-danger" style="width:100%;">⚠️ İşaretle</button>
+        </form>
+      `);
+      box.querySelector("#ma-close").onclick = closeModal;
+      box.querySelector("#ma-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const entries = e.target.names.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((student_name) => ({ student_name }));
+        if (!entries.length) return;
+        try {
+          const pid = Number(body.querySelector("#appr-period-select")?.value || targetPeriodObj?.id || curActivePeriodId);
+          const res = await apiFetch("/api/v1/admin/sync-approvals", {
+            method: "POST",
+            body: JSON.stringify({ period_id: pid, kind: e.target.kind.value, entries, clear_others: false }),
+          });
+          closeModal();
+          toast(`✅ ${res.matched_count} kayıt işaretlendi!`, "success");
+          await refreshApprovals();
+          onDataChanged();
+          renderApprovalsTab(body);
+        } catch (err) {
+          toast(err.message, "error");
         }
-      }
-      const chosenFile = f.file?.files?.[0];
-      if (chosenFile) {
-        const buf = await chosenFile.arrayBuffer();
-        let text = new TextDecoder("utf-8").decode(new Uint8Array(buf));
-        if (text.includes("\uFFFD")) {
-          try { text = new TextDecoder("windows-1254").decode(new Uint8Array(buf)); } catch (_) {}
-        }
-        const doc = new DOMParser().parseFromString(text, "text/html");
-        const table = doc.querySelector("table");
-        if (table) {
-          let stuIdx = 3;
-          for (const hr of table.querySelectorAll("thead tr")) {
-            const cells = Array.from(hr.querySelectorAll("th,td"));
-            const found = cells.findIndex((c) => (c.textContent || "").toLowerCase().includes("ad soyad") || (c.textContent || "").toLowerCase().includes("öğrenci"));
-            if (found >= 0) { stuIdx = found; break; }
-          }
-          for (const tr of table.querySelectorAll("tbody tr")) {
-            const tds = tr.querySelectorAll("td");
-            const nm = (tds[stuIdx]?.textContent || "").replace(/\s+/g, " ").trim();
-            if (nm) entries.push({ student_name: nm });
-          }
-        }
-      }
-      if (entries.length === 0) {
-        toast("Lütfen en az bir öğrenci adı yazın veya dosya seçin.", "warning");
-        return;
-      }
-      try {
-        const pid = Number(f.period_id.value || targetPeriodObj?.id || curActivePeriodId);
-        const res = await apiFetch("/api/v1/admin/sync-approvals", {
-          method: "POST",
-          body: JSON.stringify({
-            period_id: pid,
-            kind: f.kind.value,
-            entries,
-            clear_others: f.clear_others.checked,
-          }),
-        });
-        toast(`⚠️ ${res.matched_count} kayıt işaretlendi!`, "success");
-        await refreshApprovals();
-        onDataChanged();
-        renderApprovalsTab(body);
-        const rBox = body.querySelector("#approvals-sync-result");
-        if (rBox) {
-          rBox.innerHTML = `<div style="background:var(--success-soft); color:#065f46; padding:10px 12px; border-radius:8px; font-size:12.5px;">
-            ✅ <strong>${res.matched_count}</strong> öğrenci kaydı işaretlendi${res.cleared_count ? `, <strong>${res.cleared_count}</strong> temizlendi` : ""}.
-            ${res.unmatched_names?.length ? `<div style="margin-top:4px; color:#92400e;">⚠️ Eşleşmeyen isimler (${res.unmatched_names.length}): ${esc(res.unmatched_names.slice(0, 8).join(", "))}</div>` : ""}
-          </div>`;
-        }
-      } catch (err) {
-        toast(err.message, "error");
-      }
+      };
     });
 
     body.querySelectorAll("[data-clear-appr]").forEach((btn) => {
@@ -1919,7 +1997,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div class="form-group"><label class="form-label">Varsayılan Aktif Ay</label><input class="input" name="active_month" value="${esc(schoolSettings.active_month || "")}" placeholder="Örn: Aralık" /></div>
             <div class="form-group"><label class="form-label">💰 Varsayılan Net Asgari Ücret (TL)</label><input class="input" type="number" step="0.01" name="min_wage_net" value="${esc(schoolSettings.min_wage_net || 22104.67)}" /></div>
             <div class="form-group"><label class="form-label">🔗 Veli Onayı Linki</label><input class="input" name="parent_approval_url" value="${esc(schoolSettings.parent_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
-            <div class="form-group"><label class="form-label">🔗 İşletme Onayı Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
+            <div class="form-group"><label class="form-label">🔗 Usta Öğretici Onayı Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
             <div class="form-group">
               <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
               <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>

@@ -442,7 +442,7 @@ export function createReviewController({
               <div class="queue-student">
                 ${esc(r.student_name)}
                 ${r.parent_approval_missing ? `<span class="approval-alert-pill sm">- Veli onayı eksik !</span>` : ""}
-                ${r.business_approval_missing ? `<span class="approval-alert-pill sm biz">- İşletme onayı eksik !</span>` : ""}
+                ${r.business_approval_missing ? `<span class="approval-alert-pill sm biz">- Usta öğretici onayı eksik !</span>` : ""}
               </div>
               <span class="queue-amount">${formatTL(r.expected_amount)}</span>
             </div>
@@ -552,7 +552,7 @@ export function createReviewController({
             ${esc(rec.student_name)}
             ${statusBadge(rec.status)}
             ${rec.parent_approval_missing ? `<span class="approval-alert-pill sm">- Veli onayı eksik !</span>` : ""}
-            ${rec.business_approval_missing ? `<span class="approval-alert-pill sm biz">- İşletme onayı eksik !</span>` : ""}
+            ${rec.business_approval_missing ? `<span class="approval-alert-pill sm biz">- Usta öğretici onayı eksik !</span>` : ""}
           </h2>
           <div class="viewer-sub">
             🏢 <strong>${esc(rec.business_name)}</strong> • 📅 ${esc(rec.month)} • 💰 <strong>${formatTL(rec.expected_amount)}</strong> • 👨‍🏫 ${esc(rec.teacher_name || "-")}
@@ -699,7 +699,7 @@ export function createReviewController({
             </label>
             <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:#9a3412; font-weight:700;">
               <input type="checkbox" name="business_approval_missing" ${rec.business_approval_missing ? "checked" : ""} />
-              <span>🏢 İşletme Onayı Eksik</span>
+              <span>🛠️ Usta Öğretici Onayı Eksik</span>
             </label>
           </div>
           <button type="submit" class="btn btn-primary" style="width:100%;">💾 Kaydı Güncelle</button>
