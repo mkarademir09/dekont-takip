@@ -172,7 +172,7 @@ function renderLoginForm(schools, defaultCode, hasDemo) {
       </div>
       <div class="form-group">
         <label class="form-label">Şifre</label>
-        <input class="input" type="password" name="password" placeholder="••••••" autocomplete="current-password" required />
+        <input class="input" type="password" inputmode="numeric" name="password" placeholder="••••••" autocomplete="current-password" required />
       </div>
       <button type="submit" class="btn btn-primary btn-lg" style="width:100%; margin-top:6px;">Sisteme Giriş Yap</button>
     </form>

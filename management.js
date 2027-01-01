@@ -1,6 +1,6 @@
 import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } from "./api.js";
 import { parseCoordinatorFileInBrowser, parseUploadFileInBrowser, parseXlsxInBrowser } from "./excel_browser.js";
-import { closeModal, esc, formatDate, formatTL, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
+import { closeModal, esc, formatDate, formatTL, openModal, promptMgmtPin, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
 
 const TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const TR_MONTHS_UPPER = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
@@ -1275,13 +1275,19 @@ export async function renderManagement(container, { user, months, periods = [], 
       const btn = f.querySelector('button[type="submit"]');
       const mNum = Number(f.month_num.value);
       const pName = f.name.value.trim();
-      if (!confirm(`'${pName}' yeni dönem olarak başlatılsın mı?\n\nÖnceki dönem arşive alınacak ve Google Drive'da yeni dönem klasörü + 5 alt klasör otomatik oluşturulacaktır.`)) return;
+      const pin = await promptMgmtPin({
+        title: "🔐 Yeni Dönem Başlatma Onayı",
+        subtitle: `'${pName}' yeni dönem olarak açılacak, önceki dönem arşive alınacak ve Google Drive'da yeni dönem klasörü + 5 alt klasör oluşturulacaktır. Devam etmek için yönetim şifresini girin.`,
+        apiFetchFn: apiFetch,
+      });
+      if (!pin) return;
       btn.disabled = true;
       btn.textContent = "Dönem ve Drive klasörleri oluşturuluyor...";
       try {
         const res = await apiFetch("/api/v1/periods", {
           method: "POST",
           body: JSON.stringify({
+            mgmt_pin: pin,
             year: Number(f.year.value),
             month_num: mNum,
             month_label: TR_MONTHS[mNum - 1],
@@ -1379,12 +1385,14 @@ export async function renderManagement(container, { user, months, periods = [], 
     body.querySelector("#btn-close-open-late")?.addEventListener("click", async (e) => {
       if (!activePeriodObj) return;
       const msg =
-        `'${activePeriodObj.name}' dönemi kapatılıp '${nextLatePeriodName}' için Geç Ödeme Modu başlatılsın mı?\n\n` +
-        `• 2 ay önceki maaşlar tamamen kapatılır (taşınmaz).\n` +
-        `• Sadece ödenmeyen ${activePeriodObj.month_label || ""} kayıtları yeni döneme aktarılır.\n` +
-        `• İşletmeler dekont yüklediğinde "${nextLateMonthWithWindow} ile işleme alınacaktır" uyarısı alır.\n` +
-        `• Ay başında ${nextLateMonthLabel} Excel listesini yüklediğinizde geç ödeme modu otomatik kapanır.`;
-      if (!confirm(msg)) return;
+        `'${activePeriodObj.name}' dönemi kapatılıp '${nextLatePeriodName}' için Geç Ödeme Modu başlatılacak. ` +
+        `2 ay önceki maaşlar kapanır, sadece ödenmeyen ${activePeriodObj.month_label || ""} kayıtları taşınır ve işletmelere "${nextLateMonthWithWindow} ile işleme alınacaktır" uyarısı gösterilir. Devam etmek için yönetim şifresini girin.`;
+      const pin = await promptMgmtPin({
+        title: "🔐 Dönemi Kapat & Geç Ödeme Onayı",
+        subtitle: msg,
+        apiFetchFn: apiFetch,
+      });
+      if (!pin) return;
       const btn = e.currentTarget;
       btn.disabled = true;
       btn.textContent = "Dönem kapatılıyor & geç ödeme açılıyor...";
@@ -1392,6 +1400,7 @@ export async function renderManagement(container, { user, months, periods = [], 
         const res = await apiFetch("/api/v1/periods/close-and-open-late", {
           method: "POST",
           body: JSON.stringify({
+            mgmt_pin: pin,
             source_period_id: activePeriodObj.id,
             next_name: nextLatePeriodName,
           }),
@@ -2151,6 +2160,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div class="form-group"><label class="form-label">💰 Varsayılan Net Asgari Ücret (TL)</label><input class="input" type="number" step="0.01" name="min_wage_net" value="${esc(schoolSettings.min_wage_net || 22104.67)}" /></div>
             <div class="form-group"><label class="form-label">🔗 Veli Onayı Rehber Linki</label><input class="input" name="parent_approval_url" value="${esc(schoolSettings.parent_approval_url || "https://meb.ai/UlTnVEY")}" placeholder="https://meb.ai/UlTnVEY" /></div>
             <div class="form-group"><label class="form-label">🔗 Usta Öğretici Onayı Rehber Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://meb.ai/UlTnVEY")}" placeholder="https://meb.ai/UlTnVEY" /></div>
+            <div class="form-group"><label class="form-label">🔐 Yönetim & Dönem İşlem Şifresini Değiştir (PIN)</label><input class="input" type="password" inputmode="numeric" name="mgmt_pin" placeholder="Değiştirmek istemiyorsanız boş bırakın (Varsayılan: 1907)" minlength="4" /></div>
             <div class="form-group">
               <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
               <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>
@@ -2204,6 +2214,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             min_wage_net: parseFloat(f.min_wage_net?.value || "22104.67") || 22104.67,
             parent_approval_url: f.parent_approval_url?.value?.trim() || "https://meb.ai/UlTnVEY",
             business_approval_url: f.business_approval_url?.value?.trim() || "https://meb.ai/UlTnVEY",
+            ...(f.mgmt_pin?.value?.trim() ? { mgmt_pin: f.mgmt_pin.value.trim() } : {}),
             whatsapp_template: f.whatsapp_template.value,
             submission_open: f.submission_open.checked,
             auto_approve_enabled: f.auto_approve_enabled.checked,

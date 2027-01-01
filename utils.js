@@ -253,3 +253,79 @@ export function playNotificationChime() {
     });
   } catch (_) {}
 }
+
+export function promptMgmtPin({ title = "🔐 Yönetim Şifresi", subtitle = "Devam etmek için yönetim şifresini girin.", apiFetchFn }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      closeModal();
+      resolve(val);
+    };
+
+    const box = openModal(
+      `
+        <div class="card-header">
+          <div class="card-title">${esc(title)}</div>
+          <button type="button" class="btn btn-ghost btn-sm" id="pin-close">✕</button>
+        </div>
+        <p style="font-size:13px; color:var(--text-muted); margin-bottom:14px; line-height:1.5;">${esc(subtitle)}</p>
+        <form id="pin-verify-form">
+          <div class="form-group">
+            <label class="form-label">Yönetim Şifresi (PIN)</label>
+            <input
+              class="input"
+              type="password"
+              inputmode="numeric"
+              pattern="[0-9]*"
+              autocomplete="one-time-code"
+              name="pin"
+              id="pin-input"
+              placeholder="••••"
+              required
+              style="text-align:center; font-size:22px; font-weight:800; letter-spacing:8px; padding:12px;"
+            />
+          </div>
+          <div id="pin-err" style="display:none; color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; padding:8px 10px; font-size:12.5px; font-weight:700; margin-bottom:12px;"></div>
+          <div style="display:flex; gap:8px; justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" id="pin-cancel">Vazgeç</button>
+            <button type="submit" class="btn btn-primary" id="pin-submit" style="flex:1;">🔓 Doğrula & Devam Et</button>
+          </div>
+        </form>
+      `,
+      { locked: true }
+    );
+
+    const inp = box.querySelector("#pin-input");
+    const errEl = box.querySelector("#pin-err");
+    const btn = box.querySelector("#pin-submit");
+    setTimeout(() => inp?.focus(), 40);
+
+    box.querySelector("#pin-close").onclick = () => finish(null);
+    box.querySelector("#pin-cancel").onclick = () => finish(null);
+
+    box.querySelector("#pin-verify-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const pin = (inp.value || "").trim();
+      if (!pin) return;
+      btn.disabled = true;
+      btn.textContent = "Doğrulanıyor...";
+      errEl.style.display = "none";
+      try {
+        await apiFetchFn("/api/v1/admin/verify-mgmt-pin", {
+          method: "POST",
+          body: JSON.stringify({ pin }),
+        });
+        finish(pin);
+      } catch (err) {
+        errEl.textContent = `❌ ${err.message || "Şifre hatalı!"}`;
+        errEl.style.display = "block";
+        inp.value = "";
+        inp.focus();
+        btn.disabled = false;
+        btn.textContent = "🔓 Doğrula & Devam Et";
+      }
+    };
+  });
+}

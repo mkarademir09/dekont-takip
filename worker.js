@@ -821,6 +821,9 @@ async function ensureSchemaUpgrades(env) {
     await env.DB.prepare("ALTER TABLE schools ADD COLUMN business_approval_url TEXT NOT NULL DEFAULT 'https://meb.ai/UlTnVEY'").run();
   } catch {}
   try {
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN mgmt_pin TEXT NOT NULL DEFAULT '1907'").run();
+  } catch {}
+  try {
     await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN parent_approval_missing INTEGER NOT NULL DEFAULT 0").run();
   } catch {}
   try {
@@ -1346,6 +1349,10 @@ export default {
       if ((path === "/api/v1/periods" || path === "/api/v1/periods/") && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const b = await request.json();
+        const expectedPin = String(school.mgmt_pin || "1907").trim();
+        if (String(b.mgmt_pin || "").trim() !== expectedPin) {
+          return jsonResp({ detail: "Yeni dönem başlatmak için geçerli yönetim şifresi gereklidir." }, 403, request, env);
+        }
         const year = Number(b.year) || new Date().getFullYear();
         const monthNum = Math.max(1, Math.min(12, Number(b.month_num) || (new Date().getMonth() + 1)));
         const monthLabel = String(b.month_label || TR_MONTHS[monthNum - 1]).trim();
@@ -1467,6 +1474,10 @@ export default {
       if (path === "/api/v1/periods/close-and-open-late" && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const b = await request.json().catch(() => ({}));
+        const expectedPin = String(school.mgmt_pin || "1907").trim();
+        if (String(b.mgmt_pin || "").trim() !== expectedPin) {
+          return jsonResp({ detail: "Dönemi kapatıp geç ödeme modunu açmak için geçerli yönetim şifresi gereklidir." }, 403, request, env);
+        }
         const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
         const srcPeriod = (b.source_period_id && /^\d+$/.test(String(b.source_period_id)))
           ? (periods.find((p) => p.id === Number(b.source_period_id)) || activePeriod)
@@ -3073,6 +3084,16 @@ export default {
       }
 
       // ----- ADMIN: SCHOOL, USERS, BULK JSON IMPORT -----
+      if (path === "/api/v1/admin/verify-mgmt-pin" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json().catch(() => ({}));
+        const expectedPin = String(school.mgmt_pin || "1907").trim();
+        if (String(b.pin || "").trim() !== expectedPin) {
+          return jsonResp({ detail: "Yönetim şifresi hatalı!" }, 403, request, env);
+        }
+        return jsonResp({ status: "ok", ok: true }, 200, request, env);
+      }
+
       if (path === "/api/v1/admin/school" && method === "GET") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         return jsonResp(serializeSchool(school), 200, request, env);
@@ -3093,7 +3114,8 @@ export default {
             whatsapp_template = COALESCE(?, whatsapp_template),
             min_wage_net = COALESCE(?, min_wage_net),
             parent_approval_url = COALESCE(?, parent_approval_url),
-            business_approval_url = COALESCE(?, business_approval_url)
+            business_approval_url = COALESCE(?, business_approval_url),
+            mgmt_pin = COALESCE(?, mgmt_pin)
            WHERE id=?`
         ).bind(
           b.name ?? null, b.city ?? null,
@@ -3104,6 +3126,7 @@ export default {
           b.min_wage_net !== undefined && !isNaN(Number(b.min_wage_net)) && Number(b.min_wage_net) > 0 ? Number(b.min_wage_net) : null,
           b.parent_approval_url !== undefined ? String(b.parent_approval_url).trim() : null,
           b.business_approval_url !== undefined ? String(b.business_approval_url).trim() : null,
+          b.mgmt_pin && String(b.mgmt_pin).trim().length >= 4 ? String(b.mgmt_pin).trim() : null,
           school.id
         ).run();
         const updated = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();

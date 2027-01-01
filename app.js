@@ -5,7 +5,7 @@ import { renderManagement } from "./management.js";
 import { renderPortal } from "./portal.js";
 import { createReviewController } from "./review.js";
 import { verifyPdfFileInBrowser } from "./pdf_verify_browser.js";
-import { closeModal, consumeSharedFilesFromCache, esc, formatBytes, formatTL, openModal, statusBadge, toast } from "./utils.js";
+import { closeModal, consumeSharedFilesFromCache, esc, formatBytes, formatTL, openModal, promptMgmtPin, statusBadge, toast } from "./utils.js";
 
 const appRoot = document.getElementById("app");
 
@@ -128,16 +128,16 @@ function openPasswordModal({ forced = false, onDone = null } = {}) {
             ? ""
             : `<div class="form-group">
                 <label class="form-label">Mevcut Şifre</label>
-                <input class="input" type="password" name="current_password" required autocomplete="current-password" />
+                <input class="input" type="password" inputmode="numeric" name="current_password" required autocomplete="current-password" />
               </div>`
         }
         <div class="form-group">
           <label class="form-label">Yeni Şifre</label>
-          <input class="input" type="password" name="new_password" required minlength="4" placeholder="En az 4 karakter" autocomplete="new-password" />
+          <input class="input" type="password" inputmode="numeric" name="new_password" required minlength="4" placeholder="En az 4 karakter (rakam)" autocomplete="new-password" />
         </div>
         <div class="form-group">
           <label class="form-label">Yeni Şifre (Tekrar)</label>
-          <input class="input" type="password" name="new_password2" required minlength="4" placeholder="Yeni şifreyi tekrar yazın" autocomplete="new-password" />
+          <input class="input" type="password" inputmode="numeric" name="new_password2" required minlength="4" placeholder="Yeni şifreyi tekrar yazın" autocomplete="new-password" />
         </div>
         <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;">
           ${forced ? `<button type="button" class="btn btn-outline" id="pw-logout">🚪 Çıkış Yap</button>` : ""}
@@ -741,7 +741,15 @@ function updateRailBadges(newCounts) {
   }
 }
 
-function switchSection(sec) {
+async function switchSection(sec, { skipPin = false } = {}) {
+  if (sec === "MANAGEMENT" && activeSection !== "MANAGEMENT" && !skipPin) {
+    const pin = await promptMgmtPin({
+      title: "🔐 Yönetim Sekmesi Şifresi",
+      subtitle: "Dönem yönetimi, Excel yükleme, kullanıcılar ve okul ayarlarına erişmek için yönetim şifresini girin.",
+      apiFetchFn: apiFetch,
+    });
+    if (!pin) return;
+  }
   activeSection = sec;
   document.body.classList.remove("mobile-viewer-open");
   const shell = appRoot.querySelector(".admin-shell");
