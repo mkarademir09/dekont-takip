@@ -441,6 +441,7 @@ function serializePeriod(p, countsMap = null) {
     month_label: p.month_label || "",
     is_active: Boolean(p.is_active),
     is_archived: Boolean(p.is_archived),
+    late_collection_mode: Boolean(p.late_collection_mode),
     records_count: countsMap ? Number(countsMap.get(p.id) || 0) : undefined,
     drive_folder_id: p.drive_folder_id || "",
     drive_folder_url: fUrl(p.drive_folder_id),
@@ -631,9 +632,7 @@ async function carryOverUnpaidFromPreviousPeriod(env, schoolId, targetPeriodId, 
       continue;
     }
     existSet.add(key);
-    const note = r.admin_note && r.admin_note.includes("Geriye dönük")
-      ? r.admin_note
-      : `Geriye dönük ödenmeyen maaş (${srcPeriod.month_label || srcPeriod.name} döneminden aktarıldı)`;
+    const note = "";
     stmts.push(
       env.DB.prepare(
         "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?, ?)"
@@ -817,6 +816,12 @@ async function ensureSchemaUpgrades(env) {
   } catch {}
   try {
     await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN is_approval_only INTEGER NOT NULL DEFAULT 0").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN is_late_upload INTEGER NOT NULL DEFAULT 0").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE periods ADD COLUMN late_collection_mode INTEGER NOT NULL DEFAULT 0").run();
   } catch {}
   _schemaChecked = true;
 }
@@ -1143,6 +1148,7 @@ async function attachSummaries(env, records) {
       parent_approval_missing: Boolean(rec.parent_approval_missing),
       business_approval_missing: Boolean(rec.business_approval_missing),
       is_approval_only: Boolean(rec.is_approval_only),
+      is_late_upload: Boolean(rec.is_late_upload),
       active_file_count: active.length,
       rejected_file_count: rejected.length,
       amount_signal: hasMatch ? "MATCH" : hasMismatch ? "MISMATCH" : "UNKNOWN",
@@ -1446,6 +1452,80 @@ export default {
         return jsonResp({ status: "ok", ...res }, 200, request, env);
       }
 
+      if (path === "/api/v1/periods/close-and-open-late" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json().catch(() => ({}));
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const srcPeriod = (b.source_period_id && /^\d+$/.test(String(b.source_period_id)))
+          ? (periods.find((p) => p.id === Number(b.source_period_id)) || activePeriod)
+          : activePeriod;
+        if (!srcPeriod) return jsonResp({ detail: "Kapatılacak aktif dönem bulunamadı." }, 404, request, env);
+
+        const curNum = Math.max(1, Math.min(12, Number(srcPeriod.month_num) || 12));
+        const nextMonthNum = curNum === 12 ? 1 : curNum + 1;
+        const nextYear = curNum === 12 ? Number(srcPeriod.year || new Date().getFullYear()) + 1 : Number(srcPeriod.year || new Date().getFullYear());
+        const nextMonthLabel = TR_MONTHS[nextMonthNum - 1];
+        const nextName = String(b.next_name || buildDefaultPeriodName(nextYear, nextMonthNum)).trim();
+
+        // Archive all existing periods & clear their late mode
+        await env.DB.prepare("UPDATE periods SET is_active=0, is_archived=1, late_collection_mode=0 WHERE school_id=?").bind(school.id).run();
+
+        // Reuse existing period for (nextYear, nextMonthNum) if it already exists, otherwise create it
+        let nextPeriod = await env.DB.prepare("SELECT * FROM periods WHERE school_id=? AND year=? AND month_num=? ORDER BY id DESC LIMIT 1")
+          .bind(school.id, nextYear, nextMonthNum).first();
+        if (nextPeriod) {
+          await env.DB.prepare("UPDATE periods SET is_active=1, is_archived=0, late_collection_mode=1 WHERE id=?").bind(nextPeriod.id).run();
+          nextPeriod = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(nextPeriod.id).first();
+        } else {
+          const ins = await env.DB.prepare(
+            "INSERT INTO periods (school_id, name, year, month_num, month_label, is_active, is_archived, late_collection_mode) VALUES (?, ?, ?, ?, ?, 1, 0, 1)"
+          ).bind(school.id, nextName, nextYear, nextMonthNum, nextMonthLabel).run();
+          nextPeriod = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(ins.meta.last_row_id).first();
+        }
+
+        // Open submissions for late payments & update school active_month
+        await env.DB.prepare("UPDATE schools SET active_month=?, submission_open=1 WHERE id=?").bind(nextMonthLabel, school.id).run();
+        school.active_month = nextMonthLabel;
+        school.submission_open = 1;
+
+        let driveError = "";
+        if (school.drive_connected) {
+          try {
+            await ensurePeriodFolders(env, school, nextPeriod);
+            nextPeriod = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(nextPeriod.id).first();
+          } catch (de) {
+            driveError = de?.message || "Drive klasörleri oluşturulamadı";
+          }
+        }
+
+        // Carry over STRICTLY ONLY the immediately preceding 1 month's unpaid records (e.g. Aralık only, dropping Kasım!)
+        const carryRes = await carryOverUnpaidFromPreviousPeriod(env, school.id, nextPeriod.id, srcPeriod.id);
+
+        if (b.notify_all) {
+          try {
+            await broadcastSchoolNotification(
+              env, school.id, "UNSUBMITTED_ALL",
+              `🕒 ${srcPeriod.month_label || srcPeriod.name} Dönemi Kapandı (Geç Ödeme Açık)`,
+              `Normal dönem kapanmıştır. Eksik ${srcPeriod.month_label || ""} dekontlarınızı yüklemeye devam edebilirsiniz; geç ödeme olarak ${nextMonthLabel} maaşları ile işleme alınacaktır.`,
+              "warning", "ALL", nextPeriod.id
+            );
+          } catch {}
+        }
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'CLOSE_OPEN_LATE', ?)")
+          .bind(school.id, user.full_name, user.role, `${srcPeriod.name} kapatıldı → ${nextPeriod.name} (Geç Ödeme Modu) açıldı. ${carryRes.carried_count} ödenmeyen kayıt aktarıldı${carryRes.skipped_expired_older ? `, ${carryRes.skipped_expired_older} eski ay kapatıldı` : ""}.`).run();
+
+        return jsonResp({
+          status: "ok",
+          closed_period_name: srcPeriod.name,
+          period: serializePeriod(nextPeriod),
+          carried_count: carryRes.carried_count,
+          skipped_expired_older: carryRes.skipped_expired_older || 0,
+          drive_error: driveError,
+          school: serializeSchool(school),
+        }, 200, request, env);
+      }
+
       const periodIdMatch = path.match(/^\/api\/v1\/periods\/(\d+)$/);
       if (periodIdMatch && method === "PUT") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
@@ -1458,9 +1538,10 @@ export default {
         const newYear = b.year !== undefined ? Number(b.year) : Number(target.year);
         const newMonthNum = b.month_num !== undefined ? Number(b.month_num) : Number(target.month_num);
         const newMonthLabel = b.month_label !== undefined ? String(b.month_label).trim() : target.month_label;
+        const newLateMode = typeof b.late_collection_mode === "boolean" ? (b.late_collection_mode ? 1 : 0) : Number(target.late_collection_mode || 0);
 
-        await env.DB.prepare("UPDATE periods SET name=?, year=?, month_num=?, month_label=? WHERE id=?")
-          .bind(newName, newYear, newMonthNum, newMonthLabel, pid).run();
+        await env.DB.prepare("UPDATE periods SET name=?, year=?, month_num=?, month_label=?, late_collection_mode=? WHERE id=?")
+          .bind(newName, newYear, newMonthNum, newMonthLabel, newLateMode, pid).run();
 
         // Also rename Drive folder if it's a dedicated period folder (never rename school root folder!)
         if (school.drive_connected && target.drive_folder_id && target.drive_folder_id !== school.drive_root_folder_id && newName !== target.name) {
@@ -1871,6 +1952,14 @@ export default {
         for (let i = 0; i < stmts.length; i += 50) {
           await env.DB.batch(stmts.slice(i, i + 50));
         }
+
+        // If this period was in late_collection_mode and the admin just uploaded the period's own new month payroll, turn off late mode automatically!
+        if (targetPeriod && Boolean(targetPeriod.late_collection_mode) && targetPeriod.month_label) {
+          const hasOwnMonth = rows.some((r) => trNormKey(r.month || targetPeriod.month_label) === trNormKey(targetPeriod.month_label));
+          if (hasOwnMonth && (createdRecords > 0 || updatedRecords > 0)) {
+            await env.DB.prepare("UPDATE periods SET late_collection_mode=0 WHERE id=?").bind(targetPeriod.id).run();
+          }
+        }
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BULK_AMOUNT', ?)")
           .bind(school.id, user.full_name, user.role, `${stmts.length} kaydın beklenen ücreti toplu güncellendi (${mode}).`).run();
         return jsonResp({ status: "ok", updated_count: stmts.length }, 200, request, env);
@@ -2032,22 +2121,36 @@ export default {
           uploadedNames.push(origName);
         }
 
+        const recPeriod = rec.period_id
+          ? await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(rec.period_id, school.id).first()
+          : (await ensureSchoolPeriods(env, school)).activePeriod;
+        const isLateNow = Boolean(recPeriod?.late_collection_mode);
+
         if (autoApprovedNow) {
           await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE record_id=? AND file_status!='REJECTED'").bind(recId).run();
-          await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by='Otomatik Kontrol (4/4)', reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?").bind(recId).run();
-          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'AUTO_APPROVE', ?)").bind(school.id, recId, user.full_name, user.role, `Yükleme anında 4/4 otomatik onaylandı: ${uploadedNames.join(", ")}`).run();
+          await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', is_late_upload=CASE WHEN ? THEN 1 ELSE is_late_upload END, reviewed_by='Otomatik Kontrol (4/4)', reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?").bind(isLateNow ? 1 : 0, recId).run();
+          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'AUTO_APPROVE', ?)").bind(school.id, recId, user.full_name, user.role, `Yükleme anında 4/4 otomatik onaylandı${isLateNow ? " (Geç Ödeme)" : ""}: ${uploadedNames.join(", ")}`).run();
           await createNotificationsForRecord(env, school.id, rec, "✅ Dekont Otomatik Onaylandı", `${rec.student_name} (${rec.month}) dekontu 4/4 kontrolden geçerek anında onaylandı.`, "success");
         } else {
           const oldNote = (rec.admin_note || "").trim();
           const newNote = oldNote && !oldNote.includes("(Yeni belge eklendi)") ? `${oldNote} (Yeni belge eklendi)` : oldNote;
-          await env.DB.prepare("UPDATE receipt_records SET status='KONTROL', admin_note=?, updated_at=datetime('now') WHERE id=?").bind(newNote, recId).run();
-          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'UPLOAD', ?)").bind(school.id, recId, user.full_name, user.role, `${uploadedNames.length} dekont Drive'a yüklendi`).run();
+          await env.DB.prepare("UPDATE receipt_records SET status='KONTROL', admin_note=?, is_late_upload=CASE WHEN ? THEN 1 ELSE is_late_upload END, updated_at=datetime('now') WHERE id=?").bind(newNote, isLateNow ? 1 : 0, recId).run();
+          await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'UPLOAD', ?)").bind(school.id, recId, user.full_name, user.role, `${uploadedNames.length} dekont Drive'a yüklendi${isLateNow ? " (Geç Ödeme → Sonraki Dönem)" : ""}`).run();
         }
+
+        const latePaymentNotice = isLateNow
+          ? {
+              period_month: recPeriod?.month_label || school.active_month || "sonraki ay",
+              record_month: rec.month || "",
+              message: `Geç ödeme gerçekleştirdiğiniz için ${rec.month || "ilgili"} dönemi kapanmıştır. Yüklediğiniz dekont kaydedilmiştir ve ${recPeriod?.month_label || "sonraki ay"} maaşları ile işleme alınacaktır.`,
+            }
+          : null;
 
         const updatedRec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
         const allFiles = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
         return jsonResp({
           status: "ok",
+          late_payment_notice: latePaymentNotice,
           uploaded_count: uploadedNames.length,
           auto_approved: autoApprovedNow,
           record: (await attachSummaries(env, [updatedRec]))[0],
@@ -3114,6 +3217,14 @@ export default {
         }
         for (let i = 0; i < stmts.length; i += 50) {
           await env.DB.batch(stmts.slice(i, i + 50));
+        }
+
+        // If this period was in late_collection_mode and the admin just uploaded the period's own new month payroll, turn off late mode automatically!
+        if (targetPeriod && Boolean(targetPeriod.late_collection_mode) && targetPeriod.month_label) {
+          const hasOwnMonth = rows.some((r) => trNormKey(r.month || targetPeriod.month_label) === trNormKey(targetPeriod.month_label));
+          if (hasOwnMonth && (createdRecords > 0 || updatedRecords > 0)) {
+            await env.DB.prepare("UPDATE periods SET late_collection_mode=0 WHERE id=?").bind(targetPeriod.id).run();
+          }
         }
 
         // Optional: automatically carry over unpaid/unapproved retroactive receipts from previous period!

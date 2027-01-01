@@ -363,7 +363,28 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       invalidateRecordCache(rec.id);
       state.sharedFiles = [];
       if (onSharedConsumed) onSharedConsumed();
-      if (res.auto_approved) {
+      if (res.late_payment_notice) {
+        const notice = res.late_payment_notice;
+        const box = openModal(`
+          <div class="card-header">
+            <div class="card-title" style="color:#b45309;">⏰ Geç Ödeme Bilgilendirmesi</div>
+            <button class="btn btn-ghost btn-sm" id="lp-close">✕</button>
+          </div>
+          <div style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e; padding:14px 16px; border-radius:12px; font-size:14px; line-height:1.65; margin-bottom:14px;">
+            <strong>✅ Dekontunuz başarıyla kaydedildi.</strong><br/><br/>
+            Geç ödeme gerçekleştirdiğiniz için <strong>${esc(notice.record_month)}</strong> dönemi kapanmıştır.
+            Yüklediğiniz dekont sistemde kayıt altına alınmıştır ve <strong>${esc(notice.period_month)} maaşları ile işleme alınacaktır.</strong>
+          </div>
+          <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:14px;">
+            👤 <strong>${esc(rec.student_name)}</strong> • 🏢 ${esc(rec.business_name)}
+          </div>
+          <div style="display:flex; justify-content:flex-end;">
+            <button type="button" class="btn btn-primary" id="lp-ok">Anladım / Tamam</button>
+          </div>
+        `);
+        box.querySelector("#lp-close").onclick = closeModal;
+        box.querySelector("#lp-ok").onclick = closeModal;
+      } else if (res.auto_approved) {
         toast(`⚡ ${rec.student_name}: 4/4 otomatik doğrulandı ve ANINDA ONAYLANDI!`, "success");
       } else {
         toast(`✅ ${rec.student_name} için ${res.uploaded_count} belge başarıyla yüklendi!`, "success");
@@ -509,10 +530,11 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
             </div>
           </div>
           <div class="portal-identity-bar">
-            <span class="portal-identity-name">${user.role === "ISLETME" ? "🏢" : "👨‍🏫"} ${esc(user.full_name)}</span>
-            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-              ${selectedPeriodObj ? `<span class="portal-role-pill" style="background:rgba(16,185,129,0.22); color:#ecfdf5;">📂 ${esc(selectedPeriodObj.name)}</span>` : ""}
+            <div class="portal-identity-name">${user.role === "ISLETME" ? "🏢" : "👨‍🏫"} ${esc(user.full_name)}</div>
+            <div class="portal-identity-meta">
               <span class="portal-role-pill">${esc(ROLE_LABELS[user.role] || user.role)}</span>
+              ${selectedPeriodObj ? `<span class="portal-role-pill" style="background:rgba(16,185,129,0.22); color:#ecfdf5; border-color:rgba(16,185,129,0.38);">📂 ${esc(selectedPeriodObj.name)}</span>` : ""}
+              ${selectedPeriodObj?.late_collection_mode ? `<span class="portal-role-pill" style="background:rgba(245,158,11,0.24); color:#fef3c7; border-color:rgba(245,158,11,0.45);">🕒 Geç Ödeme Modu</span>` : ""}
             </div>
           </div>
         </header>
@@ -523,6 +545,8 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               ? `<div class="closed-banner" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a;">📦 <strong>Arşiv Dönemi (${esc(selectedPeriodObj?.name || "")}):</strong> Geçmiş dönem dekontlarını görüntüleyebilirsiniz. Yeni yükleme için aktif dönemi seçin.</div>`
               : !state.submissionOpen
               ? `<div class="closed-banner">🔒 Dekont toplama dönemi okul idaresi tarafından şu an kapatılmıştır. Mevcut durumlarınızı görüntüleyebilirsiniz.</div>`
+              : selectedPeriodObj?.late_collection_mode
+              ? `<div class="closed-banner" style="background:#fffbeb; border-color:#fcd34d; color:#92400e;">🕒 <strong>Geç Ödeme Dönemi Aktif:</strong> Normal dönem kapanmıştır. Şu an yükleyeceğiniz dekontlar kayıt altına alınacak ve <strong>${esc(selectedPeriodObj.month_label || "sonraki ay")} maaşları ile işleme alınacaktır.</strong></div>`
               : ""
           }
 
@@ -646,6 +670,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                             <span>${isApprOnly ? "🚫 Maaş hesaplanmadı" : `📎 ${r.active_file_count} belge`}</span>
                           </div>
 
+                          ${r.is_late_upload ? `<div style="background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:7px 10px; font-size:12px; font-weight:600;">🕒 Geç ödeme kaydı: <strong>${esc(selectedPeriodObj?.month_label || "sonraki ay")}</strong> maaşları ile işleme alınacaktır.</div>` : ""}
                           ${r.admin_note ? `<div class="card-note-box">💬 İdare Notu: ${esc(r.admin_note)}</div>` : ""}
 
                           <div style="display:flex; gap:8px; margin-top:auto; flex-wrap:wrap;">

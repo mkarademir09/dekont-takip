@@ -134,6 +134,11 @@ export async function renderManagement(container, { user, months, periods = [], 
   function renderApprovalsTab(body) {
     const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
     const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const activeMNum = Number(activePeriodObj?.month_num || 12);
+    const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
+    const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
+    const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const periodOpts = periodsList
       .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
       .join("");
@@ -441,6 +446,11 @@ export async function renderManagement(container, { user, months, periods = [], 
   function renderAssignTab(body) {
     const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
     const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const activeMNum = Number(activePeriodObj?.month_num || 12);
+    const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
+    const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
+    const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const periodOpts = periodsList
       .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
       .join("");
@@ -967,6 +977,11 @@ export async function renderManagement(container, { user, months, periods = [], 
       .join("");
     const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
     const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const activeMNum = Number(activePeriodObj?.month_num || 12);
+    const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
+    const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
+    const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const now = new Date();
     const defMonthNum = now.getMonth() === 0 ? 12 : now.getMonth();
     const defYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
@@ -1024,6 +1039,20 @@ export async function renderManagement(container, { user, months, periods = [], 
         </form>
 
         ${
+          activePeriodObj
+            ? `<div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:10px; padding:12px 14px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                <div style="flex:1; min-width:240px; font-size:12.5px; color:#92400e; line-height:1.45;">
+                  <strong>🕒 Ayın 8'i / 9'u Geçişi — Dönemi Kapat & Geç Ödeme Modu (${esc(activePeriodObj.month_label || "")} → ${esc(nextLateMonthLabel)}):</strong><br/>
+                  e-MESEM girişi bitince tıklayın: <strong>${esc(activePeriodObj.name)}</strong> arşive kapanır, 2 ay önceki maaşlar tamamen kaldırılır, sadece ödenmeyen <strong>${esc(activePeriodObj.month_label || "")}</strong> kayıtları <strong>${esc(nextLatePeriodName)}</strong> dönemine geç ödeme olarak aktarılır ve yükleme yapan işletmelere <em>"Geç ödeme gerçekleştirdiğiniz için dönem kapanmıştır, ${esc(nextLateMonthLabel)} maaşları ile işleme alınacaktır"</em> bilgisi gösterilir.
+                </div>
+                <button type="button" class="btn btn-warning" id="btn-close-open-late" style="white-space:nowrap;">
+                  🔒 Dönemi Kapat & ${esc(nextLateMonthLabel)} Geç Ödeme Başlat
+                </button>
+              </div>`
+            : ""
+        }
+
+        ${
           periodsList.length > 0
             ? `<div class="table-wrap">
                 <table class="data-table">
@@ -1041,7 +1070,10 @@ export async function renderManagement(container, { user, months, periods = [], 
                       .map(
                         (p) => `<tr>
                           <td><strong>📂 ${esc(p.name)}</strong></td>
-                          <td>${p.is_active ? `<span class="badge badge-ONAYLANDI">🟢 Aktif Dönem</span>` : `<span class="badge badge-BEKLIYOR">📦 Arşiv</span>`}</td>
+                          <td>
+                            ${p.is_active ? `<span class="badge badge-ONAYLANDI">🟢 Aktif Dönem</span>` : `<span class="badge badge-BEKLIYOR">📦 Arşiv</span>`}
+                            ${p.late_collection_mode ? ` <span class="badge badge-EKSIK">🕒 Geç Ödeme Modu</span>` : ""}
+                          </td>
                           <td>${p.records_count !== undefined ? `<strong>${p.records_count}</strong>` : "-"}</td>
                           <td style="white-space:nowrap;">
                             ${p.drive_folder_url ? `<a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">📁 Klasör</a>` : `<span style="font-size:11.5px; color:var(--text-muted);">-</span>`}
@@ -1049,6 +1081,7 @@ export async function renderManagement(container, { user, months, periods = [], 
                           </td>
                           <td style="text-align:right; white-space:nowrap;">
                             <button type="button" class="btn btn-outline btn-sm" data-view-period="${p.id}">👁️ Görüntüle</button>
+                            ${p.is_active ? `<button type="button" class="btn btn-outline btn-sm" data-toggle-late="${p.id}" title="Geç Ödeme uyarısını aç/kapat">${p.late_collection_mode ? "🕒 Geç Ödeme Kapat" : "🕒 Geç Ödeme Aç"}</button>` : ""}
                             ${!p.is_active ? `<button type="button" class="btn btn-primary btn-sm" data-activate-period="${p.id}">Aktif Yap</button>` : ""}
                             <button type="button" class="btn btn-outline btn-sm" data-rename-period="${p.id}" title="Dönem adını düzenle">✏️</button>
                             ${periodsList.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" data-delete-period="${p.id}" title="Dönemi sil">🗑️</button>` : ""}
@@ -1331,6 +1364,65 @@ export async function renderManagement(container, { user, months, periods = [], 
             toast(err.message, "error");
           }
         };
+      });
+    });
+
+    body.querySelector("#btn-close-open-late")?.addEventListener("click", async (e) => {
+      if (!activePeriodObj) return;
+      const msg =
+        `'${activePeriodObj.name}' dönemi kapatılıp '${nextLatePeriodName}' için Geç Ödeme Modu başlatılsın mı?\n\n` +
+        `• 2 ay önceki maaşlar tamamen kapatılır (taşınmaz).\n` +
+        `• Sadece ödenmeyen ${activePeriodObj.month_label || ""} kayıtları yeni döneme aktarılır.\n` +
+        `• İşletmeler dekont yüklediğinde "${nextLateMonthLabel} maaşları ile işleme alınacaktır" uyarısı alır.\n` +
+        `• Ay başında ${nextLateMonthLabel} Excel listesini yüklediğinizde geç ödeme modu otomatik kapanır.`;
+      if (!confirm(msg)) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = "Dönem kapatılıyor & geç ödeme açılıyor...";
+      try {
+        const res = await apiFetch("/api/v1/periods/close-and-open-late", {
+          method: "POST",
+          body: JSON.stringify({
+            source_period_id: activePeriodObj.id,
+            next_name: nextLatePeriodName,
+          }),
+        });
+        toast(
+          `🕒 ${res.period.name} Geç Ödeme Modu açıldı! ${res.carried_count} ödenmeyen kayıt taşındı${res.skipped_expired_older ? `, ${res.skipped_expired_older} eski ay kapatıldı` : ""}.`,
+          "success"
+        );
+        if (res.school) {
+          schoolSettings = res.school;
+          onSchoolUpdated(res.school);
+        }
+        await refreshPeriods();
+        curSelectedPeriodId = res.period.id;
+        if (onPeriodChanged) await onPeriodChanged(res.period.id);
+        draw();
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = `🔒 Dönemi Kapat & ${nextLateMonthLabel} Geç Ödeme Başlat`;
+      }
+    });
+
+    body.querySelectorAll("[data-toggle-late]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = periodsList.find((x) => Number(x.id) === Number(btn.dataset.toggleLate));
+        if (!p) return;
+        const nextVal = !Boolean(p.late_collection_mode);
+        try {
+          await apiFetch(`/api/v1/periods/${p.id}`, {
+            method: "PUT",
+            body: JSON.stringify({ late_collection_mode: nextVal }),
+          });
+          toast(nextVal ? "🕒 Geç Ödeme Modu açıldı!" : "✅ Geç Ödeme Modu kapatıldı (normal dönem).", "success");
+          await refreshPeriods();
+          if (onPeriodChanged) await onPeriodChanged(p.id);
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
       });
     });
 
