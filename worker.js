@@ -1042,19 +1042,27 @@ async function authenticate(request, env) {
   }
 }
 
+function recordMatchesUser(rec, user) {
+  if (user.role === "OGRETMEN") {
+    return trNormKey(rec.teacher_name) === trNormKey(user.related_name || user.full_name);
+  }
+  if (user.role === "ISLETME") {
+    return trNormKey(rec.business_name) === trNormKey(user.related_name || user.full_name);
+  }
+  return true;
+}
+
 async function computeCounts(env, user, month = null, periodId = null) {
-  let sql = "SELECT status, COUNT(*) as cnt FROM receipt_records WHERE school_id=?";
+  let sql = "SELECT status, teacher_name, business_name FROM receipt_records WHERE school_id=?";
   const binds = [user.school_id];
-  if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
-  else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
   if (periodId && periodId !== "ALL") { sql += " AND period_id=?"; binds.push(Number(periodId)); }
   if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
-  sql += " GROUP BY status";
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
   const counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0, ALL: 0 };
   for (const r of rows) {
-    counts[r.status] = Number(r.cnt);
-    counts.ALL += Number(r.cnt);
+    if (!recordMatchesUser(r, user)) continue;
+    counts[r.status] = (counts[r.status] || 0) + 1;
+    counts.ALL += 1;
   }
   return counts;
 }
@@ -1676,36 +1684,41 @@ export default {
 
         let scopeSql = "WHERE school_id=?";
         const scopeBinds = [school.id];
-        if (user.role === "OGRETMEN") { scopeSql += " AND teacher_name=?"; scopeBinds.push(user.related_name); }
-        else if (user.role === "ISLETME") { scopeSql += " AND business_name=?"; scopeBinds.push(user.related_name); }
         if (effectivePeriodId && effectivePeriodId !== "ALL") {
           scopeSql += " AND period_id=?";
           scopeBinds.push(Number(effectivePeriodId));
         }
 
-        const optRows = (await env.DB.prepare(`SELECT DISTINCT month, teacher_name, business_name FROM receipt_records ${scopeSql}`).bind(...scopeBinds).all()).results || [];
-        const months = [...new Set(optRows.map((r) => r.month).filter(Boolean))].sort();
-        const teachers = [...new Set(optRows.map((r) => r.teacher_name).filter(Boolean))].sort();
-        const businesses = [...new Set(optRows.map((r) => r.business_name).filter(Boolean))].sort();
+        const allPeriodRecs = (await env.DB.prepare(`SELECT * FROM receipt_records ${scopeSql} ORDER BY updated_at DESC, student_name ASC`).bind(...scopeBinds).all()).results || [];
+        const userRecs = allPeriodRecs.filter((r) => recordMatchesUser(r, user));
 
-        const counts = await computeCounts(env, user, month, effectivePeriodId);
+        const months = [...new Set(userRecs.map((r) => r.month).filter(Boolean))].sort();
+        const teachers = [...new Set(userRecs.map((r) => r.teacher_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "tr"));
+        const businesses = [...new Set(userRecs.map((r) => r.business_name).filter(Boolean))].sort((a, b) => a.localeCompare(b, "tr"));
 
-        let fSql = scopeSql;
-        const fBinds = [...scopeBinds];
-        if (month && month !== "ALL") { fSql += " AND month=?"; fBinds.push(month); }
-        if (status && status !== "ALL") {
-          if (status === "ACTIONABLE") fSql += " AND status IN ('BEKLIYOR','EKSIK','RET')";
-          else { fSql += " AND status=?"; fBinds.push(status); }
-        }
-        if (teacher && teacher !== "ALL" && isAdmin) { fSql += " AND teacher_name=?"; fBinds.push(teacher); }
-        if (business && business !== "ALL") { fSql += " AND business_name=?"; fBinds.push(business); }
-        if (q) {
-          const like = `%${q}%`;
-          fSql += " AND (student_name LIKE ? OR business_name LIKE ? OR teacher_name LIKE ? OR admin_note LIKE ?)";
-          fBinds.push(like, like, like, like);
+        const counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0, ALL: 0 };
+        for (const r of userRecs) {
+          if (month && month !== "ALL" && r.month !== month) continue;
+          counts[r.status] = (counts[r.status] || 0) + 1;
+          counts.ALL += 1;
         }
 
-        const recs = (await env.DB.prepare(`SELECT * FROM receipt_records ${fSql} ORDER BY updated_at DESC, student_name ASC`).bind(...fBinds).all()).results || [];
+        const qNorm = trNormKey(q);
+        const recs = userRecs.filter((r) => {
+          if (month && month !== "ALL" && r.month !== month) return false;
+          if (status && status !== "ALL") {
+            if (status === "ACTIONABLE") {
+              if (!["BEKLIYOR", "EKSIK", "RET"].includes(r.status)) return false;
+            } else if (r.status !== status) return false;
+          }
+          if (teacher && teacher !== "ALL" && isAdmin && trNormKey(r.teacher_name) !== trNormKey(teacher)) return false;
+          if (business && business !== "ALL" && trNormKey(r.business_name) !== trNormKey(business)) return false;
+          if (qNorm) {
+            const hay = trNormKey(`${r.student_name} ${r.business_name} ${r.teacher_name} ${r.admin_note}`);
+            if (!hay.includes(qNorm)) return false;
+          }
+          return true;
+        });
         const records = await attachSummaries(env, recs);
         const visiblePeriods = user.role === "ISLETME" ? (activePeriod ? [activePeriod] : []) : periods;
         return jsonResp({
@@ -1729,11 +1742,9 @@ export default {
 
         let sql = "SELECT * FROM receipt_records WHERE school_id=?";
         const binds = [school.id];
-        if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
-        else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
         if (effectivePeriodId && effectivePeriodId !== "ALL") { sql += " AND period_id=?"; binds.push(Number(effectivePeriodId)); }
         if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
-        const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+        const recs = ((await env.DB.prepare(sql).bind(...binds).all()).results || []).filter((r) => recordMatchesUser(r, user));
 
         const counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0 };
         let totalAmount = 0, approvedAmount = 0;
@@ -1828,9 +1839,8 @@ export default {
         const recId = Number(recDetailMatch[1]);
         const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
-        if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!recordMatchesUser(rec, user)) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         if (user.role === "ISLETME") {
-          if (rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
           const { activePeriod } = await ensureSchoolPeriods(env, school);
           if (activePeriod && rec.period_id && Number(rec.period_id) !== Number(activePeriod.id)) {
             return jsonResp({ detail: "Geçmiş dönem kayıtlarına işletme hesabıyla erişilemez." }, 403, request, env);
@@ -1899,8 +1909,7 @@ export default {
         const recId = Number(uploadMatch[1]);
         const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
-        if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
-        if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!recordMatchesUser(rec, user)) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         if (!isAdmin && rec.period_id) {
           const { activePeriod } = await ensureSchoolPeriods(env, school);
           if (activePeriod && Number(rec.period_id) !== Number(activePeriod.id)) {
@@ -1983,9 +1992,8 @@ export default {
         const fid = Number(fileContentMatch[1]);
         const rf = await env.DB.prepare("SELECT rf.*, rr.teacher_name, rr.business_name, rr.period_id FROM receipt_files rf JOIN receipt_records rr ON rr.id=rf.record_id WHERE rf.id=? AND rf.school_id=?").bind(fid, school.id).first();
         if (!rf) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
-        if (user.role === "OGRETMEN" && rf.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!recordMatchesUser(rf, user)) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         if (user.role === "ISLETME") {
-          if (rf.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
           const { activePeriod } = await ensureSchoolPeriods(env, school);
           if (activePeriod && rf.period_id && Number(rf.period_id) !== Number(activePeriod.id)) {
             return jsonResp({ detail: "Geçmiş dönem dekontlarına işletme hesabıyla erişilemez." }, 403, request, env);
@@ -2017,8 +2025,7 @@ export default {
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
 
         if (!isAdmin) {
-          if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
-          if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          if (!recordMatchesUser(rec, user)) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
           if (rec.period_id) {
             const { activePeriod } = await ensureSchoolPeriods(env, school);
             if (activePeriod && Number(rec.period_id) !== Number(activePeriod.id)) {
@@ -2243,6 +2250,299 @@ export default {
           report_text: reportText,
           counts: await computeCounts(env, user, body.month, effectivePid),
         }, 200, request, env);
+      }
+
+      // ----- ADMIN: COORDINATOR SYNC & BUSINESS-TEACHER MANAGEMENT -----
+      if (path === "/api/v1/admin/business-assignments" && method === "GET") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const reqPid = url.searchParams.get("period_id");
+        const targetPeriod = (reqPid && /^\d+$/.test(reqPid))
+          ? (periods.find((p) => p.id === Number(reqPid)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+
+        const recs = (await env.DB.prepare(
+          "SELECT id, business_name, student_name, month, expected_amount, teacher_name, business_phone, status FROM receipt_records WHERE school_id=? AND period_id=? ORDER BY business_name ASC, student_name ASC"
+        ).bind(school.id, targetPid).all()).results || [];
+
+        const tUsers = (await env.DB.prepare(
+          "SELECT full_name, related_name FROM users WHERE school_id=? AND role='OGRETMEN' AND is_active=1"
+        ).bind(school.id).all()).results || [];
+        const histTeachers = (await env.DB.prepare(
+          "SELECT DISTINCT teacher_name FROM receipt_records WHERE school_id=? AND teacher_name!=''"
+        ).bind(school.id).all()).results || [];
+
+        const teacherMap = new Map();
+        for (const tu of tUsers) {
+          const nm = (tu.related_name || tu.full_name || "").trim();
+          if (nm) teacherMap.set(trNormKey(nm), nm);
+        }
+        for (const ht of histTeachers) {
+          const nm = (ht.teacher_name || "").trim();
+          if (nm && !teacherMap.has(trNormKey(nm))) teacherMap.set(trNormKey(nm), nm);
+        }
+
+        const bizMap = new Map();
+        for (const r of recs) {
+          const bk = trNormKey(r.business_name);
+          if (!bizMap.has(bk)) {
+            bizMap.set(bk, {
+              business_name: r.business_name,
+              business_phone: r.business_phone || "",
+              teachersSet: new Set(),
+              students: [],
+            });
+          }
+          const g = bizMap.get(bk);
+          if (!g.business_phone && r.business_phone) g.business_phone = r.business_phone;
+          if (r.teacher_name) g.teachersSet.add(r.teacher_name);
+          g.students.push({
+            id: r.id,
+            student_name: r.student_name,
+            month: r.month,
+            expected_amount: Number(r.expected_amount || 0),
+            teacher_name: r.teacher_name || "",
+            status: r.status,
+          });
+        }
+
+        const businesses = Array.from(bizMap.values())
+          .map((g) => {
+            const tList = Array.from(g.teachersSet);
+            const hasUnassigned = g.students.some((s) => !s.teacher_name);
+            return {
+              business_name: g.business_name,
+              business_phone: g.business_phone,
+              teacher_name: tList.length === 1 && !hasUnassigned ? tList[0] : (tList[0] || ""),
+              mixed_teachers: tList.length > 1 || (tList.length >= 1 && hasUnassigned),
+              unassigned: !tList.length || hasUnassigned,
+              student_count: g.students.length,
+              students: g.students,
+            };
+          })
+          .sort((a, b) => {
+            if (a.unassigned !== b.unassigned) return a.unassigned ? -1 : 1;
+            return a.business_name.localeCompare(b.business_name, "tr");
+          });
+
+        return jsonResp({
+          period_id: targetPid,
+          period_name: targetPeriod?.name || "",
+          teachers: Array.from(teacherMap.values()).sort((a, b) => a.localeCompare(b, "tr")),
+          unassigned_count: businesses.filter((b) => b.unassigned).length,
+          businesses,
+        }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/sync-coordinators" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const mappings = b.mappings || [];
+        const fallbackPrev = b.fallback_previous_period !== false;
+        const autoCreateTeachers = b.auto_create_teachers !== false;
+
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPeriod = (b.period_id && /^\d+$/.test(String(b.period_id)))
+          ? (periods.find((p) => p.id === Number(b.period_id)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+
+        // Canonicalize teacher names against existing OGRETMEN users so Turkish case matches cleanly!
+        const allUsers = (await env.DB.prepare(
+          "SELECT id, username, full_name, related_name, role, phone FROM users WHERE school_id=?"
+        ).bind(school.id).all()).results || [];
+        const existingTeacherCanon = new Map();
+        const existingBizUsers = new Map();
+        const existingUsernames = new Set(allUsers.map((u) => u.username.toLowerCase()));
+        for (const u of allUsers) {
+          if (u.role === "OGRETMEN") existingTeacherCanon.set(trNormKey(u.related_name || u.full_name), u.related_name || u.full_name);
+          if (u.role === "ISLETME") existingBizUsers.set(trNormKey(u.related_name || u.full_name), u);
+        }
+        const canonTeacher = (raw) => {
+          const clean = String(raw || "").trim();
+          if (!clean) return "";
+          return existingTeacherCanon.get(trNormKey(clean)) || clean;
+        };
+
+        // Priority 1 maps from uploaded e-MESEM Coordinator Table
+        const tblStuBiz = new Map();
+        const tblBiz = new Map();
+        const tblPhone = new Map();
+        const newTeachersFound = new Map();
+        for (const m of mappings) {
+          const bk = trNormKey(m.business_name);
+          const sk = `${bk}|${trNormKey(m.student_name)}`;
+          const tch = canonTeacher(m.teacher_name);
+          const ph = String(m.business_phone || "").trim();
+          if (bk && tch) {
+            if (m.student_name && !tblStuBiz.has(sk)) tblStuBiz.set(sk, tch);
+            if (!tblBiz.has(bk)) tblBiz.set(bk, tch);
+            if (!existingTeacherCanon.has(trNormKey(tch))) newTeachersFound.set(trNormKey(tch), tch);
+          }
+          if (bk && ph && !tblPhone.has(bk)) tblPhone.set(bk, ph);
+        }
+
+        // Priority 2 maps from previous periods
+        const prevStuBiz = new Map();
+        const prevBiz = new Map();
+        const prevPhone = new Map();
+        if (fallbackPrev) {
+          const hist = (await env.DB.prepare(
+            "SELECT business_name, student_name, teacher_name, business_phone FROM receipt_records WHERE school_id=? AND period_id!=? AND (teacher_name!='' OR business_phone!='') ORDER BY id DESC"
+          ).bind(school.id, targetPid).all()).results || [];
+          for (const h of hist) {
+            const bk = trNormKey(h.business_name);
+            const sk = `${bk}|${trNormKey(h.student_name)}`;
+            if (h.teacher_name) {
+              const tch = canonTeacher(h.teacher_name);
+              if (!prevStuBiz.has(sk)) prevStuBiz.set(sk, tch);
+              if (!prevBiz.has(bk)) prevBiz.set(bk, tch);
+            }
+            if (h.business_phone && !prevPhone.has(bk)) prevPhone.set(bk, h.business_phone);
+          }
+        }
+
+        const targetRecs = (await env.DB.prepare(
+          "SELECT id, business_name, student_name, teacher_name, business_phone FROM receipt_records WHERE school_id=? AND period_id=?"
+        ).bind(school.id, targetPid).all()).results || [];
+
+        let matchedFromTable = 0, matchedFromPrev = 0, unmatchedCount = 0, updatedPhones = 0;
+        const unmatchedBizSet = new Set();
+        const stmts = [];
+
+        for (const r of targetRecs) {
+          const bk = trNormKey(r.business_name);
+          const sk = `${bk}|${trNormKey(r.student_name)}`;
+
+          let nextTeacher = tblStuBiz.get(sk) || tblBiz.get(bk) || "";
+          if (nextTeacher) {
+            matchedFromTable++;
+          } else if (fallbackPrev) {
+            nextTeacher = prevStuBiz.get(sk) || prevBiz.get(bk) || "";
+            if (nextTeacher) matchedFromPrev++;
+          }
+          if (!nextTeacher && r.teacher_name) {
+            nextTeacher = canonTeacher(r.teacher_name);
+          }
+          if (!nextTeacher) {
+            unmatchedCount++;
+            unmatchedBizSet.add(r.business_name);
+          }
+
+          const nextPhone = tblPhone.get(bk) || r.business_phone || prevPhone.get(bk) || "";
+          if (nextPhone && nextPhone !== (r.business_phone || "")) updatedPhones++;
+
+          if (nextTeacher !== (r.teacher_name || "") || nextPhone !== (r.business_phone || "")) {
+            stmts.push(
+              env.DB.prepare("UPDATE receipt_records SET teacher_name=?, business_phone=?, updated_at=datetime('now') WHERE id=?")
+                .bind(nextTeacher, nextPhone, r.id)
+            );
+          }
+        }
+
+        // Also update ISLETME users' phone numbers from İşyeri Tel so WhatsApp works directly!
+        for (const [bk, ph] of tblPhone.entries()) {
+          const bu = existingBizUsers.get(bk);
+          if (bu && ph && bu.phone !== ph) {
+            stmts.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=?").bind(ph, bu.id));
+          }
+        }
+
+        for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+
+        // Auto-create missing OGRETMEN user accounts for newly seen coordinator teachers
+        let createdTeachers = 0;
+        if (autoCreateTeachers && newTeachersFound.size > 0) {
+          const defHash = await hashPassword("123456");
+          const tStmts = [];
+          for (const [, tName] of newTeachersFound.entries()) {
+            let uname = slugUsername(tName);
+            let idx = 2;
+            while (existingUsernames.has(uname)) uname = `${slugUsername(tName).slice(0, 24)}${idx++}`;
+            existingUsernames.add(uname);
+            tStmts.push(
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'OGRETMEN', 1)")
+                .bind(school.id, uname, defHash, tName, tName)
+            );
+            createdTeachers++;
+          }
+          for (let i = 0; i < tStmts.length; i += 40) await env.DB.batch(tStmts.slice(i, i + 40));
+        }
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'SYNC_COORDINATORS', ?)")
+          .bind(school.id, user.full_name, user.role, `Koordinatör eşleştirme (${targetPeriod?.name || ""}): Tablodan ${matchedFromTable}, Geçmişten ${matchedFromPrev}, Atanmamış ${unmatchedCount}`).run();
+
+        return jsonResp({
+          status: "ok",
+          period_name: targetPeriod?.name || "",
+          total_records: targetRecs.length,
+          matched_from_table: matchedFromTable,
+          matched_from_previous: matchedFromPrev,
+          unmatched_count: unmatchedCount,
+          unmatched_businesses: [...unmatchedBizSet],
+          updated_phones: updatedPhones,
+          created_teachers: createdTeachers,
+        }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/assign-business-teacher" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPid = b.period_id && /^\d+$/.test(String(b.period_id)) ? Number(b.period_id) : activePeriod?.id;
+        const teacherName = String(b.teacher_name || "").trim();
+        const businessPhone = b.business_phone !== undefined ? String(b.business_phone).trim() : null;
+        const newBizName = b.new_business_name !== undefined ? String(b.new_business_name).trim() : null;
+
+        // Ensure teacher user exists if requested and teacherName non-empty
+        let createdTeacher = false;
+        if (teacherName && b.auto_create_teacher !== false) {
+          const tUsers = (await env.DB.prepare("SELECT id, username, full_name, related_name FROM users WHERE school_id=? AND role='OGRETMEN'").bind(school.id).all()).results || [];
+          const hasT = tUsers.some((u) => trNormKey(u.related_name || u.full_name) === trNormKey(teacherName));
+          if (!hasT) {
+            const allU = (await env.DB.prepare("SELECT username FROM users WHERE school_id=?").bind(school.id).all()).results || [];
+            const exU = new Set(allU.map((u) => u.username.toLowerCase()));
+            let uname = slugUsername(teacherName);
+            let idx = 2;
+            while (exU.has(uname)) uname = `${slugUsername(teacherName).slice(0, 24)}${idx++}`;
+            const defHash = await hashPassword("123456");
+            await env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'OGRETMEN', 1)")
+              .bind(school.id, uname, defHash, teacherName, teacherName).run();
+            createdTeacher = true;
+          }
+        }
+
+        let updatedCount = 0;
+        if (b.record_id) {
+          const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(Number(b.record_id), school.id).first();
+          if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+          await env.DB.prepare("UPDATE receipt_records SET teacher_name=?, business_name=?, business_phone=?, updated_at=datetime('now') WHERE id=?")
+            .bind(teacherName, newBizName || rec.business_name, businessPhone !== null ? businessPhone : rec.business_phone, rec.id).run();
+          updatedCount = 1;
+        } else {
+          const oldBiz = String(b.business_name || "").trim();
+          if (!oldBiz) return jsonResp({ detail: "İşletme adı gerekli." }, 400, request, env);
+          const recs = (await env.DB.prepare("SELECT id, business_name, business_phone FROM receipt_records WHERE school_id=? AND period_id=?").bind(school.id, targetPid).all()).results || [];
+          const matched = recs.filter((r) => trNormKey(r.business_name) === trNormKey(oldBiz));
+          const stmts = matched.map((r) =>
+            env.DB.prepare("UPDATE receipt_records SET teacher_name=?, business_name=?, business_phone=?, updated_at=datetime('now') WHERE id=?")
+              .bind(teacherName, newBizName || r.business_name, businessPhone !== null ? businessPhone : r.business_phone, r.id)
+          );
+          for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+          updatedCount = stmts.length;
+
+          // Update ISLETME user's phone or renamed name if present
+          const bizUsers = (await env.DB.prepare("SELECT id, full_name, related_name, phone FROM users WHERE school_id=? AND role='ISLETME'").bind(school.id).all()).results || [];
+          const bu = bizUsers.find((u) => trNormKey(u.related_name || u.full_name) === trNormKey(oldBiz));
+          if (bu) {
+            const finalName = newBizName || bu.related_name;
+            const finalPhone = businessPhone !== null ? businessPhone : bu.phone;
+            await env.DB.prepare("UPDATE users SET full_name=?, related_name=?, phone=? WHERE id=?").bind(finalName, finalName, finalPhone, bu.id).run();
+          }
+        }
+
+        return jsonResp({ status: "ok", updated_count: updatedCount, created_teacher: createdTeacher }, 200, request, env);
       }
 
       // ----- ADMIN: SCHOOL, USERS, BULK JSON IMPORT -----

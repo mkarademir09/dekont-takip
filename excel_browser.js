@@ -408,7 +408,89 @@ export async function parseUploadFileInBrowser(file, { importUsers = true, minWa
     } catch (_) {}
   }
   if (/<table|<tr|<html/i.test(text)) {
+    // Detect if user uploaded the e-MESEM Coordinator/Business list instead of Payroll list
+    if (/rglIsletmeOgrenciListesi/i.test(text) || (/<th[^>]*>\s*Öğretmen\s*<\/th>/i.test(text) && /<th[^>]*>\s*İşletme\s*<\/th>/i.test(text) && !/<th[^>]*>\s*Ücret\s*<\/th>/i.test(text))) {
+      throw new Error("Bu dosya e-MESEM Koordinatör Öğretmen-İşletme listesidir. Lütfen bunu '👨‍🏫 İşletme & Öğretmen' sekmesindeki Koordinatör Listesi yükleme alanından yükleyin.");
+    }
     return parseEmesemHtml(text, { minWageNet, monthLabel });
   }
   throw new Error("Desteklenmeyen dosya biçimi. Lütfen e-MESEM (.xls / HTML) veya Excel (.xlsx) dosyası seçin.");
+}
+
+export function parseEmesemCoordinatorHtml(htmlText) {
+  const doc = new DOMParser().parseFromString(htmlText, "text/html");
+  const tables = Array.from(doc.querySelectorAll("table"));
+  const table =
+    doc.querySelector("#rglIsletmeOgrenciListesi_ctl00") ||
+    tables.find((t) => t.querySelectorAll("tbody tr").length > 0) ||
+    tables[0];
+  if (!table) throw new Error("Dosyada geçerli bir Koordinatör-İşletme tablosu bulunamadı.");
+
+  const colMap = { student: 4, teacher: 11, business: 12, phone: 13 };
+  const headRows = Array.from(table.querySelectorAll("thead tr"));
+  for (const hr of headRows) {
+    const cells = Array.from(hr.querySelectorAll("th, td"));
+    if (cells.length < 5) continue;
+    const found = {};
+    cells.forEach((cell, idx) => {
+      const n = norm(cell.textContent);
+      if (n.includes("ad soyad") || n === "ogrenci") found.student = idx;
+      else if (n === "ogretmen" || n.includes("koordinator") || n.includes("koor")) found.teacher = idx;
+      else if (n === "isletme" || n.includes("isletme adi")) found.business = idx;
+      else if (n.includes("isyeri tel") || n.includes("isletme tel")) found.phone = idx;
+    });
+    if (found.teacher != null && found.business != null) {
+      Object.assign(colMap, found);
+      break;
+    }
+  }
+
+  const tbodyRows = Array.from(table.querySelectorAll("tbody tr"));
+  const rowsToScan = tbodyRows.length ? tbodyRows : Array.from(table.querySelectorAll("tr")).slice(2);
+
+  const mappings = [];
+  const bizMap = new Map();
+  const teacherSet = new Set();
+
+  for (const tr of rowsToScan) {
+    const tds = Array.from(tr.querySelectorAll("td"));
+    if (tds.length < Math.max(colMap.teacher, colMap.business) + 1) continue;
+    const stu = (tds[colMap.student]?.textContent || "").replace(/\s+/g, " ").trim();
+    const tch = (tds[colMap.teacher]?.textContent || "").replace(/\s+/g, " ").trim();
+    const biz = (tds[colMap.business]?.textContent || "").replace(/\s+/g, " ").trim();
+    const phone = colMap.phone != null ? (tds[colMap.phone]?.textContent || "").replace(/\s+/g, " ").trim() : "";
+    if (!biz || !tch) continue;
+
+    teacherSet.add(tch);
+    mappings.push({ student_name: stu, business_name: biz, teacher_name: tch, business_phone: phone });
+    const bk = norm(biz);
+    if (!bizMap.has(bk)) {
+      bizMap.set(bk, { business_name: biz, teacher_name: tch, business_phone: phone });
+    }
+  }
+
+  if (mappings.length === 0) {
+    throw new Error("Tabloda okunabilir Öğretmen-İşletme satırı bulunamadı.");
+  }
+
+  return {
+    mappings,
+    businesses: Array.from(bizMap.values()),
+    teachers: Array.from(teacherSet).sort((a, b) => a.localeCompare(b, "tr")),
+  };
+}
+
+export async function parseCoordinatorFileInBrowser(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let text = new TextDecoder("utf-8").decode(bytes);
+  if (text.includes("\uFFFD")) {
+    try {
+      text = new TextDecoder("windows-1254").decode(bytes);
+    } catch (_) {}
+  }
+  if (/<table|<tr|<html/i.test(text)) {
+    return parseEmesemCoordinatorHtml(text);
+  }
+  throw new Error("Lütfen e-MESEM İşletme-Öğrenci / Koordinatör listesi (.xls / .html) dosyasını seçin.");
 }

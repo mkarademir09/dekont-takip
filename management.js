@@ -1,5 +1,5 @@
 import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } from "./api.js";
-import { parseUploadFileInBrowser, parseXlsxInBrowser } from "./excel_browser.js";
+import { parseCoordinatorFileInBrowser, parseUploadFileInBrowser, parseXlsxInBrowser } from "./excel_browser.js";
 import { closeModal, esc, formatDate, formatTL, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
 
 const TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
@@ -11,10 +11,13 @@ function buildPeriodFolderName(year, monthNum) {
 }
 
 export async function renderManagement(container, { user, months, periods = [], activePeriodId = null, selectedPeriodId = null, initialTab = "excel", onSchoolUpdated, onPeriodChanged, onDataChanged }) {
-  let subTab = initialTab; // excel | drive | users | settings | schools
+  let subTab = initialTab; // excel | assign | drive | users | settings | schools
   let usersList = [];
   let userSearch = "";
   let userRoleFilter = "ALL";
+  let assignData = { period_id: null, period_name: "", teachers: [], unassigned_count: 0, businesses: [] };
+  let assignSearch = "";
+  let assignFilter = "ALL"; // ALL | UNASSIGNED | teacherName
   let periodsList = [...(periods || [])];
   let curActivePeriodId = activePeriodId;
   let curSelectedPeriodId = selectedPeriodId || activePeriodId;
@@ -22,6 +25,15 @@ export async function renderManagement(container, { user, months, periods = [], 
   let driveStatus = null;
   let schoolsAll = [];
   let netInfo = null;
+
+  async function refreshAssignments() {
+    try {
+      const qs = curSelectedPeriodId && curSelectedPeriodId !== "ALL" ? `?period_id=${encodeURIComponent(curSelectedPeriodId)}` : "";
+      assignData = await apiFetch(`/api/v1/admin/business-assignments${qs}`);
+    } catch (_) {
+      assignData = { period_id: curSelectedPeriodId, period_name: "", teachers: [], unassigned_count: 0, businesses: [] };
+    }
+  }
 
   async function refreshPeriods() {
     try {
@@ -74,6 +86,7 @@ export async function renderManagement(container, { user, months, periods = [], 
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📅 Dönem & Excel</button>
+            <button class="btn ${subTab === "assign" ? "btn-primary" : "btn-outline"}" data-mtab="assign">👨‍🏫 İşletme & Öğretmen</button>
             <button class="btn ${subTab === "drive" ? "btn-primary" : "btn-outline"}" data-mtab="drive">☁️ Google Drive</button>
             <button class="btn ${subTab === "users" ? "btn-primary" : "btn-outline"}" data-mtab="users">👥 Kullanıcılar</button>
             <button class="btn ${subTab === "settings" ? "btn-primary" : "btn-outline"}" data-mtab="settings">⚙️ Okul & Mobil QR</button>
@@ -87,6 +100,7 @@ export async function renderManagement(container, { user, months, periods = [], 
     container.querySelectorAll("[data-mtab]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         subTab = btn.dataset.mtab;
+        if (subTab === "assign") await refreshAssignments();
         if (subTab === "drive") await refreshDrive();
         if (subTab === "users") await refreshUsers();
         if (subTab === "settings") await refreshSettings();
@@ -97,10 +111,394 @@ export async function renderManagement(container, { user, months, periods = [], 
 
     const body = container.querySelector("#mgmt-body");
     if (subTab === "excel") renderExcelTab(body);
+    else if (subTab === "assign") renderAssignTab(body);
     else if (subTab === "drive") renderDriveTab(body);
     else if (subTab === "users") renderUsersTab(body);
     else if (subTab === "settings") renderSettingsTab(body);
     else if (subTab === "schools") renderSchoolsTab(body);
+  }
+
+  function renderAssignTab(body) {
+    const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
+    const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const periodOpts = periodsList
+      .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
+      .join("");
+
+    const teachers = assignData.teachers || [];
+    const allBiz = assignData.businesses || [];
+    const needle = assignSearch.trim().toLowerCase();
+    const filteredBiz = allBiz.filter((b) => {
+      if (assignFilter === "UNASSIGNED" && !b.unassigned) return false;
+      if (assignFilter !== "ALL" && assignFilter !== "UNASSIGNED") {
+        const hasT = b.students.some((s) => s.teacher_name === assignFilter);
+        if (!hasT) return false;
+      }
+      if (!needle) return true;
+      return (
+        (b.business_name || "").toLowerCase().includes(needle) ||
+        (b.teacher_name || "").toLowerCase().includes(needle) ||
+        (b.business_phone || "").toLowerCase().includes(needle) ||
+        b.students.some((s) => (s.student_name || "").toLowerCase().includes(needle))
+      );
+    });
+
+    body.innerHTML = `
+      <div class="card" style="margin-bottom:18px; border-color:#bbf7d0; background:linear-gradient(180deg,#ffffff,#f0fdf4);">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">📥 e-MESEM İşletme-Koordinatör Öğretmen Listesi Yükle (.xls / .html)</div>
+            <div style="font-size:12.5px; color:var(--text-muted);">
+              e-MESEM'den aldığınız <strong>İşletme-Öğrenci / Koordinatör</strong> tablosunu yükleyin:
+              <strong>1)</strong> Önce bu tablodan öğretmen & işyeri telefonunu eşler,
+              <strong>2)</strong> Tabloda olmayanları bir önceki dönemden tamamlar,
+              <strong>3)</strong> Hâlâ eşleşmeyenleri aşağıda size bırakır.
+            </div>
+          </div>
+          ${
+            assignData.unassigned_count > 0
+              ? `<span class="badge badge-EKSIK">⚠️ ${assignData.unassigned_count} İşletme Atama Bekliyor</span>`
+              : `<span class="badge badge-ONAYLANDI">✅ Tüm İşletmeler Eşleştirildi</span>`
+          }
+        </div>
+        <form id="coord-sync-form" style="background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px;">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div>
+              <label class="form-label">Hedef Dönem</label>
+              <select class="select" name="period_id" id="coord-period-select">${periodOpts}</select>
+            </div>
+            <div>
+              <label class="form-label">e-MESEM Koordinatör Listesi (.xls / .html)</label>
+              <input type="file" name="file" accept=".xls,.html,.htm" class="input" required />
+            </div>
+          </div>
+          <div style="display:flex; gap:16px; flex-wrap:wrap; font-size:12.5px; margin-bottom:12px;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" name="fallback_prev" checked />
+              <span>🔄 Tabloda olmayanları önceki dönem verilerinden otomatik eşle</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" name="auto_create_teachers" checked />
+              <span>👨‍🏫 Yeni öğretmenler için giriş hesabı aç (ilk şifre: <strong>123456</strong>)</span>
+            </label>
+          </div>
+          <button type="submit" class="btn btn-success">🚀 Koordinatörleri & Telefonları Otomatik Eşle</button>
+        </form>
+        <div id="coord-sync-result" style="margin-top:10px;"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">🏢 İşletme & Koordinatör Öğretmen Kontrol Paneli (${filteredBiz.length} / ${allBiz.length} işletme)</div>
+            <div style="font-size:12px; color:var(--text-muted);">
+              Dönem: <strong>${esc(assignData.period_name || targetPeriodObj?.name || "")}</strong> — Herhangi bir işletmenin öğretmenini aşağıdan tek tıkla değiştirebilir, işletme adı/telefonu düzenleyebilir veya tekil öğrenci bazlı atama yapabilirsiniz.
+            </div>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-assign-add-teacher">➕ Yeni Öğretmen Ekle</button>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 220px; gap:8px; margin-bottom:12px;">
+          <input class="input" id="assign-search" type="search" placeholder="🔍 İşletme, öğretmen, telefon veya öğrenci ara..." value="${esc(assignSearch)}" />
+          <select class="select" id="assign-filter">
+            <option value="ALL" ${assignFilter === "ALL" ? "selected" : ""}>Tüm İşletmeler (${allBiz.length})</option>
+            <option value="UNASSIGNED" ${assignFilter === "UNASSIGNED" ? "selected" : ""}>⚠️ Öğretmeni Atanmamışlar (${assignData.unassigned_count || 0})</option>
+            ${teachers.map((t) => `<option value="${esc(t)}" ${assignFilter === t ? "selected" : ""}>👨‍🏫 ${esc(t)}</option>`).join("")}
+          </select>
+        </div>
+
+        ${
+          filteredBiz.length === 0
+            ? `<div class="empty-state" style="padding:28px;">Bu filtrede işletme bulunamadı.</div>`
+            : `<div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>İşletme Adı</th>
+                      <th>Öğrenci</th>
+                      <th>İşyeri Tel</th>
+                      <th style="min-width:220px;">Koordinatör Öğretmen (Değiştir)</th>
+                      <th style="text-align:right;">Müdahale</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${filteredBiz
+                      .map((b, idx) => {
+                        const rowBg = b.unassigned ? "background:#fffbeb;" : "";
+                        const tOpts = [`<option value="">— Seçiniz (Atanmamış) —</option>`]
+                          .concat(
+                            teachers.map(
+                              (t) => `<option value="${esc(t)}" ${!b.mixed_teachers && b.teacher_name === t ? "selected" : ""}>${esc(t)}</option>`
+                            )
+                          )
+                          .concat([`<option value="__NEW__">➕ Yeni Öğretmen Yaz...</option>`])
+                          .join("");
+                        return `<tr style="${rowBg}">
+                          <td>
+                            <strong>${esc(b.business_name)}</strong>
+                            ${b.unassigned ? `<div><span class="badge badge-EKSIK" style="margin-top:3px;">⚠️ Öğretmen Atanmamış</span></div>` : ""}
+                            ${b.mixed_teachers ? `<div><span class="badge badge-BEKLIYOR" style="margin-top:3px;">🔀 Öğrencilerde farklı öğretmenler var</span></div>` : ""}
+                          </td>
+                          <td><span class="badge badge-role">${b.student_count} öğrenci</span></td>
+                          <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${esc(b.business_phone || "-")}</td>
+                          <td>
+                            <select class="select" data-biz-teacher-idx="${idx}" style="padding:6px 8px; font-size:12.5px;">
+                              ${tOpts}
+                            </select>
+                          </td>
+                          <td style="text-align:right; white-space:nowrap;">
+                            <button type="button" class="btn btn-outline btn-sm" data-biz-students-idx="${idx}" title="Öğrenci bazlı tekil düzenleme">👁️ Öğrenciler</button>
+                            <button type="button" class="btn btn-outline btn-sm" data-biz-edit-idx="${idx}" title="İşletme adı ve telefonunu düzenle">✏️ Düzenle</button>
+                          </td>
+                        </tr>`;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
+    `;
+
+    body.querySelector("#coord-period-select")?.addEventListener("change", async (e) => {
+      curSelectedPeriodId = Number(e.target.value);
+      await refreshAssignments();
+      draw();
+    });
+
+    body.querySelector("#coord-sync-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const form = e.target;
+      const file = form.file.files[0];
+      if (!file) return;
+      const btn = form.querySelector('button[type="submit"]');
+      const pid = Number(form.period_id.value || targetPeriodObj?.id || curActivePeriodId);
+      btn.disabled = true;
+      btn.textContent = "Eşleştiriliyor ve telefonlar güncelleniyor...";
+      try {
+        const parsed = await parseCoordinatorFileInBrowser(file);
+        const res = await apiFetch("/api/v1/admin/sync-coordinators", {
+          method: "POST",
+          body: JSON.stringify({
+            period_id: pid,
+            mappings: parsed.mappings,
+            fallback_previous_period: form.fallback_prev.checked,
+            auto_create_teachers: form.auto_create_teachers.checked,
+          }),
+        });
+        // Also archive raw coordinator list into Drive "5 - Yüklenen Veri Kaynakları"
+        try {
+          const sfd = new FormData();
+          sfd.append("file", file);
+          sfd.append("period_id", String(pid));
+          await apiFetch("/api/v1/drive/upload-source", { method: "POST", body: sfd });
+        } catch (_) {}
+
+        const resBox = body.querySelector("#coord-sync-result");
+        if (resBox) {
+          resBox.innerHTML = `
+            <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:12.5px; line-height:1.5;">
+              ✅ <strong>${esc(res.period_name)}</strong> koordinatör eşleştirmesi tamamlandı!
+              <div style="margin-top:4px;">
+                📋 Tablodan eşleşen: <strong>${res.matched_from_table}</strong> •
+                🔄 Önceki dönemden tamamlanan: <strong>${res.matched_from_previous}</strong> •
+                📱 Güncellenen işyeri teli: <strong>${res.updated_phones}</strong> •
+                👨‍🏫 Yeni öğretmen hesabı: <strong>${res.created_teachers}</strong> •
+                ⚠️ Atama bekleyen: <strong>${res.unmatched_count}</strong>
+              </div>
+              ${
+                res.unmatched_businesses?.length
+                  ? `<div style="margin-top:5px; color:#92400e;">⚠️ Aşağıdaki tabloda en üstte sarı olarak işaretlenen <strong>${res.unmatched_businesses.length}</strong> işletme için öğretmeni elle seçebilirsiniz.</div>`
+                  : ""
+              }
+            </div>
+          `;
+        }
+        toast(`✅ ${res.matched_from_table + res.matched_from_previous} kayıt eşleştirildi!`, "success");
+        curSelectedPeriodId = pid;
+        await refreshAssignments();
+        onDataChanged();
+        renderAssignTab(body);
+        // Preserve result message after re-render
+        const afterBox = body.querySelector("#coord-sync-result");
+        if (afterBox) {
+          afterBox.innerHTML = `
+            <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:12.5px; line-height:1.5;">
+              ✅ <strong>${esc(res.period_name)}</strong> koordinatör eşleştirmesi tamamlandı!
+              Tablodan: <strong>${res.matched_from_table}</strong> • Önceki dönemden: <strong>${res.matched_from_previous}</strong> • Telefon: <strong>${res.updated_phones}</strong> • Yeni öğretmen: <strong>${res.created_teachers}</strong> • Atama bekleyen: <strong>${res.unmatched_count}</strong>.
+            </div>
+          `;
+        }
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = "🚀 Koordinatörleri & Telefonları Otomatik Eşle";
+      }
+    });
+
+    body.querySelector("#assign-search")?.addEventListener("input", (e) => {
+      assignSearch = e.target.value;
+      renderAssignTab(body);
+      const inp = body.querySelector("#assign-search");
+      inp?.focus();
+      inp?.setSelectionRange(inp.value.length, inp.value.length);
+    });
+    body.querySelector("#assign-filter")?.addEventListener("change", (e) => {
+      assignFilter = e.target.value;
+      renderAssignTab(body);
+    });
+
+    body.querySelector("#btn-assign-add-teacher")?.addEventListener("click", () => {
+      const tName = prompt("Yeni koordinatör öğretmenin Adı Soyadı:");
+      if (!tName || !tName.trim()) return;
+      const clean = tName.trim();
+      if (!assignData.teachers.includes(clean)) {
+        assignData.teachers.push(clean);
+        assignData.teachers.sort((a, b) => a.localeCompare(b, "tr"));
+      }
+      toast(`👨‍🏫 '${clean}' listeye eklendi; şimdi dilediğiniz işletmeye seçebilirsiniz.`, "success");
+      renderAssignTab(body);
+    });
+
+    body.querySelectorAll("[data-biz-teacher-idx]").forEach((sel) => {
+      sel.addEventListener("change", async (e) => {
+        const b = filteredBiz[Number(sel.dataset.bizTeacherIdx)];
+        if (!b) return;
+        let nextT = e.target.value;
+        if (nextT === "__NEW__") {
+          const entered = prompt(`'${b.business_name}' için yeni koordinatör öğretmen Adı Soyadı:`);
+          if (!entered || !entered.trim()) {
+            renderAssignTab(body);
+            return;
+          }
+          nextT = entered.trim();
+        }
+        try {
+          const res = await apiFetch("/api/v1/admin/assign-business-teacher", {
+            method: "POST",
+            body: JSON.stringify({
+              period_id: assignData.period_id || targetPeriodObj?.id,
+              business_name: b.business_name,
+              teacher_name: nextT,
+              auto_create_teacher: true,
+            }),
+          });
+          toast(`✅ ${b.business_name} (${res.updated_count} öğrenci) → ${nextT || "Atanmamış"}`, "success");
+          await refreshAssignments();
+          onDataChanged();
+          renderAssignTab(body);
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+
+    body.querySelectorAll("[data-biz-edit-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = filteredBiz[Number(btn.dataset.bizEditIdx)];
+        if (!b) return;
+        const box = openModal(`
+          <div class="card-header">
+            <div class="card-title">✏️ İşletme Bilgilerini Düzenle</div>
+            <button class="btn btn-ghost btn-sm" id="be-close">✕</button>
+          </div>
+          <form id="be-form">
+            <div class="form-group"><label class="form-label">İşletme Adı</label><input class="input" name="new_business_name" value="${esc(b.business_name)}" required /></div>
+            <div class="form-group"><label class="form-label">İşyeri Telefon (WhatsApp)</label><input class="input" name="business_phone" value="${esc(b.business_phone || "")}" placeholder="Örn: 5351234567" /></div>
+            <div class="form-group">
+              <label class="form-label">Koordinatör Öğretmen</label>
+              <input class="input" name="teacher_name" list="be-teacher-datalist" value="${esc(b.teacher_name || "")}" placeholder="Öğretmen seçin veya yazın" />
+              <datalist id="be-teacher-datalist">${teachers.map((t) => `<option value="${esc(t)}"></option>`).join("")}</datalist>
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">💾 İşletmeyi & ${b.student_count} Öğrencisini Güncelle</button>
+          </form>
+        `);
+        box.querySelector("#be-close").onclick = closeModal;
+        box.querySelector("#be-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const f = e.target;
+          try {
+            await apiFetch("/api/v1/admin/assign-business-teacher", {
+              method: "POST",
+              body: JSON.stringify({
+                period_id: assignData.period_id || targetPeriodObj?.id,
+                business_name: b.business_name,
+                new_business_name: f.new_business_name.value.trim(),
+                business_phone: f.business_phone.value.trim(),
+                teacher_name: f.teacher_name.value.trim(),
+                auto_create_teacher: true,
+              }),
+            });
+            closeModal();
+            toast("✅ İşletme bilgileri güncellendi!", "success");
+            await refreshAssignments();
+            onDataChanged();
+            renderAssignTab(body);
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      });
+    });
+
+    body.querySelectorAll("[data-biz-students-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const b = filteredBiz[Number(btn.dataset.bizStudentsIdx)];
+        if (!b) return;
+        const box = openModal(`
+          <div class="card-header">
+            <div>
+              <div class="card-title">👥 ${esc(b.business_name)} (${b.student_count} öğrenci)</div>
+              <div style="font-size:12px; color:var(--text-muted);">İsterseniz her öğrencinin koordinatör öğretmenini ayrı ayrı değiştirebilirsiniz.</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="bs-close">✕</button>
+          </div>
+          <div class="table-wrap" style="max-height:400px; overflow-y:auto;">
+            <table class="data-table">
+              <thead><tr><th>Öğrenci</th><th>Ay</th><th>Ücret</th><th>Koordinatör Öğretmen</th></tr></thead>
+              <tbody>
+                ${b.students
+                  .map(
+                    (s) => `<tr>
+                      <td><strong>${esc(s.student_name)}</strong></td>
+                      <td>${esc(s.month)}</td>
+                      <td>${formatTL(s.expected_amount)}</td>
+                      <td>
+                        <select class="select" data-stu-teacher-id="${s.id}" style="padding:5px 8px; font-size:12px;">
+                          <option value="">— Atanmamış —</option>
+                          ${teachers.map((t) => `<option value="${esc(t)}" ${s.teacher_name === t ? "selected" : ""}>${esc(t)}</option>`).join("")}
+                        </select>
+                      </td>
+                    </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        `, { wide: true });
+        box.querySelector("#bs-close").onclick = closeModal;
+        box.querySelectorAll("[data-stu-teacher-id]").forEach((sSel) => {
+          sSel.addEventListener("change", async (e) => {
+            try {
+              await apiFetch("/api/v1/admin/assign-business-teacher", {
+                method: "POST",
+                body: JSON.stringify({
+                  period_id: assignData.period_id || targetPeriodObj?.id,
+                  record_id: Number(sSel.dataset.stuTeacherId),
+                  teacher_name: e.target.value,
+                }),
+              });
+              toast("✅ Öğrencinin koordinatör öğretmeni güncellendi!", "success");
+              await refreshAssignments();
+              onDataChanged();
+              renderAssignTab(body);
+            } catch (err) {
+              toast(err.message, "error");
+            }
+          });
+        });
+      });
+    });
   }
 
   function renderDriveTab(body) {
@@ -1453,6 +1851,7 @@ export async function renderManagement(container, { user, months, periods = [], 
   }
 
   await Promise.all([refreshSettings(), refreshPeriods()]);
+  if (subTab === "assign") await refreshAssignments();
   if (subTab === "drive") await refreshDrive();
   if (subTab === "users") await refreshUsers();
   if (subTab === "schools") await refreshSchools();
