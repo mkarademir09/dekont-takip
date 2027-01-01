@@ -1100,7 +1100,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div style="display:flex; flex-direction:column; gap:7px; margin-bottom:14px; font-size:12.5px;">
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="carry_over_unpaid" checked />
-                <span><strong>🔄 Önceki dönemden yatmayan / onaylanmamış geriye dönük maaşları otomatik ekle</strong> (eski ay & eski tutarıyla bu döneme aktarır)</span>
+                <span><strong>🔄 Sadece bir önceki ayın yatmayan / onaylanmamış geriye dönük maaşlarını otomatik ekle</strong> (2 ay öncesi artık kapanır, taşınmaz)</span>
               </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="auto_match_teachers" checked />
@@ -1126,7 +1126,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="btn btn-outline" id="btn-preview-import">👁️ Önizle & Maaşları Gör</button>
               <button type="submit" class="btn btn-primary">📥 Hesapla, Yükle & Optimize Et</button>
-              ${periodsList.length > 1 ? `<button type="button" class="btn btn-outline btn-sm" id="btn-carry-over-only" title="Sadece önceki dönemden onaylanmamış/yatmayan maaşları seçili döneme aktar">🔄 Önceki Dönemden Yatmayanları Çek</button>` : ""}
+              ${periodsList.length > 1 ? `<button type="button" class="btn btn-outline btn-sm" id="btn-carry-over-only" title="Sadece bir önceki ayın onaylanmamış/yatmayan maaşlarını seçili döneme aktar (2 ay öncesi taşınmaz)">🔄 1 Ay Öncesinin Yatmayanlarını Çek</button>` : ""}
             </div>
           </form>
           <div id="import-result" style="margin-top:12px;"></div>

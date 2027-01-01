@@ -573,20 +573,49 @@ async function resolveFoldersForRecord(env, school, rec) {
 
 async function carryOverUnpaidFromPreviousPeriod(env, schoolId, targetPeriodId, sourcePeriodId = null) {
   const allPeriods = (await env.DB.prepare("SELECT * FROM periods WHERE school_id=? ORDER BY id DESC").bind(schoolId).all()).results || [];
+  const targetPeriod = allPeriods.find((p) => Number(p.id) === Number(targetPeriodId)) || null;
+
+  // Strictly carry over ONLY the immediately preceding 1 month (e.g. Ocak -> only Aralık; Şubat -> only Ocak; 2+ months old are closed/expired!)
+  let allowedPrevMonth = "";
+  let prevNum = 0;
+  let prevYear = 0;
+  if (targetPeriod && Number(targetPeriod.month_num) >= 1 && Number(targetPeriod.month_num) <= 12) {
+    prevNum = Number(targetPeriod.month_num) === 1 ? 12 : Number(targetPeriod.month_num) - 1;
+    prevYear = Number(targetPeriod.month_num) === 1 ? Number(targetPeriod.year) - 1 : Number(targetPeriod.year);
+    allowedPrevMonth = TR_MONTHS[prevNum - 1];
+  }
+
   let srcPeriod = null;
   if (sourcePeriodId && /^\d+$/.test(String(sourcePeriodId))) {
     srcPeriod = allPeriods.find((p) => Number(p.id) === Number(sourcePeriodId) && Number(p.id) !== Number(targetPeriodId)) || null;
   } else {
-    srcPeriod = allPeriods.find((p) => Number(p.id) < Number(targetPeriodId)) || allPeriods.find((p) => Number(p.id) !== Number(targetPeriodId)) || null;
+    if (prevNum > 0) {
+      srcPeriod = allPeriods.find((p) => Number(p.id) !== Number(targetPeriodId) && Number(p.year) === prevYear && Number(p.month_num) === prevNum) || null;
+    }
+    if (!srcPeriod) {
+      srcPeriod = allPeriods.find((p) => Number(p.id) < Number(targetPeriodId)) || allPeriods.find((p) => Number(p.id) !== Number(targetPeriodId)) || null;
+    }
   }
   if (!srcPeriod) {
-    return { carried_count: 0, source_period_name: "", skipped_existing: 0 };
+    return { carried_count: 0, source_period_name: "", skipped_existing: 0, skipped_expired_older: 0, allowed_prev_month: allowedPrevMonth };
   }
+  if (!allowedPrevMonth && srcPeriod.month_label) {
+    allowedPrevMonth = String(srcPeriod.month_label).trim();
+  }
+  const allowedPrevKey = trNormKey(allowedPrevMonth);
 
-  // Pull ALL unpaid/unapproved real payroll records (skip approval-only placeholders with no salary)
-  const unpaid = (await env.DB.prepare(
+  // Pull ONLY unpaid/unapproved real payroll records from the immediately preceding 1 month (skip approval-only placeholders & closed 2+ months old records)
+  const unpaidAll = (await env.DB.prepare(
     "SELECT * FROM receipt_records WHERE school_id=? AND period_id=? AND status IN ('BEKLIYOR','EKSIK','RET') AND COALESCE(is_approval_only, 0)=0 ORDER BY business_name ASC, student_name ASC"
   ).bind(schoolId, srcPeriod.id).all()).results || [];
+
+  let skippedExpiredOlder = 0;
+  const unpaid = unpaidAll.filter((r) => {
+    if (!allowedPrevKey) return true;
+    if (trNormKey(r.month) === allowedPrevKey) return true;
+    skippedExpiredOlder++;
+    return false;
+  });
 
   const existingInTarget = (await env.DB.prepare(
     "SELECT business_name, student_name, month FROM receipt_records WHERE school_id=? AND period_id=?"
@@ -630,7 +659,9 @@ async function carryOverUnpaidFromPreviousPeriod(env, schoolId, targetPeriodId, 
     carried_count: stmts.length,
     source_period_name: srcPeriod.name,
     source_period_id: srcPeriod.id,
+    allowed_prev_month: allowedPrevMonth,
     skipped_existing: skippedExisting,
+    skipped_expired_older: skippedExpiredOlder,
   };
 }
 
@@ -1336,7 +1367,7 @@ export default {
         if (b.copy_from_period_id) {
           const srcPid = Number(b.copy_from_period_id);
           const srcRecs = (await env.DB.prepare(
-            "SELECT business_name, student_name, expected_amount, teacher_name, business_phone, teacher_phone FROM receipt_records WHERE school_id=? AND period_id=? ORDER BY id DESC"
+            "SELECT business_name, student_name, expected_amount, teacher_name, business_phone, teacher_phone FROM receipt_records WHERE school_id=? AND period_id=? AND COALESCE(is_approval_only, 0)=0 ORDER BY id DESC"
           ).bind(school.id, srcPid).all()).results || [];
           const seen = new Set();
           const stmts = [];
