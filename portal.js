@@ -21,6 +21,10 @@ import {
 export async function renderPortal(container, { user, initialSharedFiles = [], onSharedConsumed, onChangePassword, onLogout }) {
   let state = {
     statusFilter: "ACTIONABLE", // ACTIONABLE (Bekliyor+Eksik+Ret), ALL, KONTROL, ONAYLANDI
+    periodId: null, // defaults to active period; ISLETME is locked to active period only
+    activePeriodId: null,
+    periods: [],
+    periodReadOnly: false,
     month: "ALL",
     business: "ALL",
     q: "",
@@ -33,8 +37,17 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     unreadCount: 0,
     lastNotifId: 0,
     pushState: { supported: false, permission: "default", subscribed: false },
+    installBannerDismissed: localStorage.getItem("dekont_install_dismissed") === "1",
     loading: true,
   };
+
+  function isStandalonePwa() {
+    return window.matchMedia?.("(display-mode: standalone)")?.matches || window.navigator.standalone === true;
+  }
+
+  function isIosDevice() {
+    return /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
+  }
 
   async function refreshPushState() {
     state.pushState = await getPushSubscriptionState();
@@ -251,6 +264,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     try {
       const params = new URLSearchParams();
       if (state.statusFilter !== "ALL") params.set("status", state.statusFilter);
+      if (state.periodId && user.role !== "ISLETME") params.set("period_id", String(state.periodId));
       if (state.month !== "ALL") params.set("month", state.month);
       if (state.business !== "ALL") params.set("business", state.business);
       const data = await apiFetch(`/api/v1/records/?${params.toString()}`);
@@ -258,6 +272,12 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       state.counts = data.counts || {};
       state.filters = data.filters || { months: [], businesses: [] };
       state.submissionOpen = data.submission_open;
+      state.periodReadOnly = Boolean(data.period_read_only);
+      if (Array.isArray(data.periods)) {
+        state.periods = data.periods;
+        state.activePeriodId = data.active_period_id || data.periods.find((p) => p.is_active)?.id || null;
+        if (state.periodId === null) state.periodId = data.selected_period_id || state.activePeriodId;
+      }
     } catch (err) {
       toast(err.message, "error");
     } finally {
@@ -333,7 +353,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                         <span style="font-size:12px; color:var(--text-muted); margin-left:6px;">${formatBytes(f.file_size)} • ${esc(formatDate(f.created_at))}</span>
                       </div>
                       ${
-                        f.file_status === "ACTIVE" && rec.status !== "ONAYLANDI"
+                        f.file_status === "ACTIVE" && rec.status !== "ONAYLANDI" && !state.periodReadOnly
                           ? `<button type="button" class="btn btn-danger btn-sm" data-del-file="${f.id}">🗑️ Yanlış Yükledim (Sil)</button>`
                           : `<span class="badge badge-${f.file_status === "APPROVED" ? "ONAYLANDI" : "EKSIK"}">${f.file_status === "APPROVED" ? "Onaylandı (Kilitli)" : f.file_status}</span>`
                       }
@@ -407,12 +427,18 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
     const actionableCount = (c.BEKLIYOR || 0) + (c.EKSIK || 0) + (c.RET || 0);
     const list = visibleRecords();
 
-    const monthOpts = [`<option value="ALL">Tüm Aylar</option>`]
+    const monthOpts = [`<option value="ALL">Tüm Maaş Ayları</option>`]
       .concat((state.filters.months || []).map((m) => `<option value="${esc(m)}" ${m === state.month ? "selected" : ""}>${esc(m)}</option>`))
       .join("");
     const bizOpts = [`<option value="ALL">Tüm İşletmeler</option>`]
       .concat((state.filters.businesses || []).map((b) => `<option value="${esc(b)}" ${b === state.business ? "selected" : ""}>${esc(b)}</option>`))
       .join("");
+    const periodOpts = (state.periods || [])
+      .map((p) => `<option value="${p.id}" ${String(state.periodId) === String(p.id) ? "selected" : ""}>📂 ${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
+      .join("");
+    const activePeriodObj = (state.periods || []).find((p) => p.is_active) || state.periods?.[0] || null;
+    const selectedPeriodObj = (state.periods || []).find((p) => String(p.id) === String(state.periodId)) || activePeriodObj;
+    const showInstallBanner = !isStandalonePwa() && !state.installBannerDismissed && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
 
     container.innerHTML = `
       <div class="portal-shell">
@@ -434,14 +460,38 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           </div>
           <div class="portal-identity-bar">
             <span class="portal-identity-name">${user.role === "ISLETME" ? "🏢" : "👨‍🏫"} ${esc(user.full_name)}</span>
-            <span class="portal-role-pill">${esc(ROLE_LABELS[user.role] || user.role)}</span>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              ${selectedPeriodObj ? `<span class="portal-role-pill" style="background:rgba(16,185,129,0.22); color:#ecfdf5;">📂 ${esc(selectedPeriodObj.name)}</span>` : ""}
+              <span class="portal-role-pill">${esc(ROLE_LABELS[user.role] || user.role)}</span>
+            </div>
           </div>
         </header>
 
         <main class="portal-body">
           ${
-            !state.submissionOpen
+            state.periodReadOnly
+              ? `<div class="closed-banner" style="background:#eff6ff; border-color:#93c5fd; color:#1e3a8a;">📦 <strong>Arşiv Dönemi (${esc(selectedPeriodObj?.name || "")}):</strong> Geçmiş dönem dekontlarını görüntüleyebilirsiniz. Yeni yükleme için aktif dönemi seçin.</div>`
+              : !state.submissionOpen
               ? `<div class="closed-banner">🔒 Dekont toplama dönemi okul idaresi tarafından şu an kapatılmıştır. Mevcut durumlarınızı görüntüleyebilirsiniz.</div>`
+              : ""
+          }
+
+          ${
+            showInstallBanner
+              ? `<div class="install-guide-banner">
+                  <div style="font-size:12.5px; line-height:1.4; flex:1; min-width:200px;">
+                    <strong>📲 Uygulamayı Telefonunuza Kurun</strong><br/>
+                    ${
+                      isIosDevice()
+                        ? `<span>iPhone'da <strong>Safari</strong>'den açıp alttaki <strong>Paylaş (⬆️) → Ana Ekrana Ekle</strong> deyin; uygulama gibi çalışsın ve bildirimler gelsin.</span>`
+                        : `<span>Ana ekrana ekleyerek uygulama gibi açabilir, WhatsApp'tan doğrudan dekont paylaşabilirsiniz.</span>`
+                    }
+                  </div>
+                  <div style="display:flex; gap:6px; align-items:center;">
+                    ${!isIosDevice() && window.__deferredInstallPrompt ? `<button type="button" class="btn btn-primary btn-sm" id="portal-install-pwa">📲 Kur</button>` : ""}
+                    <button type="button" class="btn btn-ghost btn-sm" id="portal-dismiss-install" title="Gizle">✕</button>
+                  </div>
+                </div>`
               : ""
           }
 
@@ -494,6 +544,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           <div class="card" style="padding:14px; margin-bottom:16px;">
             <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:10px; align-items:center;">
               <input class="input" id="portal-search" type="search" placeholder="🔍 Öğrenci veya işletme ara..." value="${esc(state.q)}" />
+              ${user.role !== "ISLETME" && state.periods.length > 0 ? `<select class="select" id="portal-period" title="Dönem / Geçmiş Arşiv">${periodOpts}</select>` : ""}
               <select class="select" id="portal-month">${monthOpts}</select>
               ${user.role !== "ISLETME" ? `<select class="select" id="portal-biz">${bizOpts}</select>` : ""}
               <button type="button" class="btn btn-whatsapp" id="portal-share-list">📤 Listeyi Paylaş</button>
@@ -564,6 +615,25 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
 
     container.querySelector("#portal-notifs")?.addEventListener("click", openNotificationsModal);
     container.querySelector("#portal-enable-push-banner")?.addEventListener("click", () => handleEnablePush({ sendTest: true }));
+    container.querySelector("#portal-install-pwa")?.addEventListener("click", async () => {
+      const promptEvt = window.__deferredInstallPrompt;
+      if (!promptEvt) return;
+      promptEvt.prompt();
+      await promptEvt.userChoice.catch(() => {});
+      window.__deferredInstallPrompt = null;
+      state.installBannerDismissed = true;
+      draw();
+    });
+    container.querySelector("#portal-dismiss-install")?.addEventListener("click", () => {
+      localStorage.setItem("dekont_install_dismissed", "1");
+      state.installBannerDismissed = true;
+      draw();
+    });
+    container.querySelector("#portal-period")?.addEventListener("change", (e) => {
+      state.periodId = Number(e.target.value);
+      state.month = "ALL";
+      loadData();
+    });
     container.querySelector("#portal-share-list")?.addEventListener("click", openShareListModal);
     container.querySelector("#portal-password")?.addEventListener("click", () => { if (onChangePassword) onChangePassword(); });
     container.querySelector("#portal-refresh")?.addEventListener("click", () => { loadData(); refreshNotifications(); });

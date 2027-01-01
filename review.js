@@ -31,6 +31,7 @@ export function createReviewController({
   user,
   statusFilter,
   selectedMonth,
+  selectedPeriodId,
   records,
   filters,
   onCountsUpdated,
@@ -51,9 +52,11 @@ export function createReviewController({
     rotation: 0,
     busy: false,
     loadingDetail: false,
+    mobileDetailOpen: false,
   };
 
   let rootEl = null;
+  const isMobileViewport = () => window.innerWidth <= 960;
 
   function filteredRecords() {
     const q = state.searchQuery.trim().toLowerCase();
@@ -78,17 +81,19 @@ export function createReviewController({
     rootEl = container;
     renderAll();
     const list = filteredRecords();
-    if (list.length > 0) {
+    if (list.length > 0 && !isMobileViewport()) {
       selectRecord(list[0].id);
     }
   }
 
   async function selectRecord(recordId, { forceRefresh = false } = {}) {
     state.selectedRecordId = recordId;
+    state.mobileDetailOpen = true;
     state.loadingDetail = true;
     state.fileIndex = 0;
     state.zoom = 1;
     state.rotation = 0;
+    rootEl?.querySelector(".review-workspace")?.classList.add("mobile-detail-open");
     renderQueueSelection();
     renderViewerPane();
 
@@ -230,6 +235,7 @@ export function createReviewController({
           file_id: specificFileId,
           note,
           month: state.selectedMonth,
+          period_id: selectedPeriodId,
         }),
       });
 
@@ -372,9 +378,13 @@ export function createReviewController({
       .join("");
 
     rootEl.innerHTML = `
-      <div class="review-workspace">
+      <div class="review-workspace ${state.mobileDetailOpen ? "mobile-detail-open" : ""}">
         <div class="queue-pane">
           <div class="queue-filters">
+            <div class="queue-count-row">
+              <strong id="queue-count-label">0 kayıt</strong>
+              <span style="font-size:11.5px; color:var(--text-muted);">İncelemek için bir öğrenciye dokunun</span>
+            </div>
             <input class="input" id="queue-search" type="search" placeholder="🔍 Öğrenci, işletme, öğretmen ara..." value="${esc(state.searchQuery)}" />
             <div class="queue-filter-row">
               <select class="select" id="queue-month">${monthOpts}</select>
@@ -408,14 +418,17 @@ export function createReviewController({
     const listEl = rootEl?.querySelector("#queue-list");
     if (!listEl) return;
     const list = filteredRecords();
+    const countLbl = rootEl?.querySelector("#queue-count-label");
+    if (countLbl) countLbl.textContent = `${list.length} kayıt`;
     if (list.length === 0) {
-      listEl.innerHTML = `<div class="empty-state" style="color:#94a3b8;"><div class="empty-icon">🎉</div><div>Bu listede kayıt yok.</div></div>`;
+      listEl.innerHTML = `<div class="empty-state"><div class="empty-icon">🎉</div><div>Bu listede kayıt yok.</div></div>`;
       return;
     }
 
     listEl.innerHTML = list
       .map((r) => {
         const sel = r.id === state.selectedRecordId ? "selected" : "";
+        const stCls = `st-${r.status || "BEKLIYOR"}`;
         const signal = r.auto_ready
           ? `<span class="badge badge-MATCH" title="4/4 Otomatik Kontrol Geçti (Alıcı, Gönderici, Tutar, Dönem)">🤖 4/4</span>`
           : r.amount_signal === "MATCH"
@@ -424,17 +437,17 @@ export function createReviewController({
           ? `<span class="badge badge-MISMATCH" title="PDF tutarı farklı görünüyor">⚠ Tutar</span>`
           : "";
         return `
-          <div class="queue-item ${sel}" data-rec-id="${r.id}">
+          <div class="queue-item ${stCls} ${sel}" data-rec-id="${r.id}">
             <div class="queue-item-top">
               <div class="queue-student">${esc(r.student_name)}</div>
-              <span style="font-size:11.5px; font-weight:700; color:#38bdf8;">${formatTL(r.expected_amount)}</span>
+              <span class="queue-amount">${formatTL(r.expected_amount)}</span>
             </div>
-            <div class="queue-biz">${esc(r.business_name)}</div>
+            <div class="queue-biz">🏢 ${esc(r.business_name)}</div>
             <div class="queue-meta">
-              <span>${esc(r.month)} • ${esc(r.teacher_name || "-")}</span>
-              <span style="display:flex; gap:4px; align-items:center;">
+              <span>📅 ${esc(r.month)} • 👨‍🏫 ${esc(r.teacher_name || "-")}</span>
+              <span style="display:flex; gap:5px; align-items:center;">
                 ${signal}
-                <span>📎 ${r.active_file_count}${r.rejected_file_count ? `/${r.rejected_file_count}✕` : ""}</span>
+                <span class="queue-file-pill">📎 ${r.active_file_count}${r.rejected_file_count ? `/${r.rejected_file_count}✕` : ""}</span>
               </span>
             </div>
             ${r.admin_note ? `<div class="queue-note-preview">💬 ${esc(r.admin_note)}</div>` : ""}
@@ -517,7 +530,18 @@ export function createReviewController({
           : `<div class="verify-strip"><span class="verify-chip neutral">ℹ️ Taranmış / metinsiz PDF — manuel kontrol önerilir</span></div>`
         : "";
 
+    const listNow = filteredRecords();
+    const curRecIdx = listNow.findIndex((r) => r.id === rec.id);
+
     pane.innerHTML = `
+      <div class="mobile-review-bar">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-mobile-back">← Listeye Dön</button>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" class="btn btn-outline btn-sm" id="btn-mobile-prev" ${curRecIdx <= 0 ? "disabled" : ""}>◀ Önceki</button>
+          <span style="font-size:12px; color:var(--text-muted); font-weight:700;">${curRecIdx >= 0 ? curRecIdx + 1 : 1}/${Math.max(1, listNow.length)}</span>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-mobile-next" ${curRecIdx < 0 || curRecIdx >= listNow.length - 1 ? "disabled" : ""}>Sonraki ▶</button>
+        </div>
+      </div>
       <div class="viewer-header">
         <div class="viewer-student-info">
           <h2>
@@ -536,6 +560,8 @@ export function createReviewController({
             🗑️ Ret Arşivi (${rejectedFiles.length})
           </button>
           <button type="button" class="btn btn-outline btn-sm" id="btn-admin-upload" title="Bu öğrenciye dekont yükle">📎 Ekle</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-edit-rec" title="Öğrenci ücret / ay / öğretmen bilgisini düzenle">✏️ Düzenle</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-del-rec" style="color:var(--danger); border-color:#fecaca;" title="Öğrenci kaydını sil">🗑️</button>
           <a href="${esc(waUrl)}" target="_blank" rel="noopener" class="btn btn-whatsapp btn-sm" title="WhatsApp ile bilgilendir">💬 WhatsApp</a>
         </div>
       </div>
@@ -621,6 +647,12 @@ export function createReviewController({
     `;
 
     // Wire events
+    pane.querySelector("#btn-mobile-back")?.addEventListener("click", () => {
+      state.mobileDetailOpen = false;
+      rootEl?.querySelector(".review-workspace")?.classList.remove("mobile-detail-open");
+    });
+    pane.querySelector("#btn-mobile-prev")?.addEventListener("click", () => stepRecord(-1));
+    pane.querySelector("#btn-mobile-next")?.addEventListener("click", () => stepRecord(1));
     pane.querySelector("#tab-active-files")?.addEventListener("click", () => {
       state.showRejectedTab = false;
       state.fileIndex = 0;
@@ -638,6 +670,63 @@ export function createReviewController({
       loadCurrentFileIntoStage();
     });
     pane.querySelector("#btn-admin-upload")?.addEventListener("click", () => openAdminUploadModal(rec));
+    pane.querySelector("#btn-edit-rec")?.addEventListener("click", () => {
+      const box = openModal(`
+        <div class="card-header">
+          <div class="card-title">✏️ Öğrenci Kaydını Düzenle</div>
+          <button class="btn btn-ghost btn-sm" id="er-close">✕</button>
+        </div>
+        <form id="er-form">
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            <div class="form-group"><label class="form-label">Öğrenci Adı Soyadı</label><input class="input" name="student_name" value="${esc(rec.student_name)}" required /></div>
+            <div class="form-group"><label class="form-label">İşletme Adı</label><input class="input" name="business_name" value="${esc(rec.business_name)}" required /></div>
+            <div class="form-group"><label class="form-label">Maaş Ayı</label><input class="input" name="month" value="${esc(rec.month)}" required /></div>
+            <div class="form-group"><label class="form-label">Beklenen Ücret (TL)</label><input class="input" name="expected_amount" type="number" step="0.01" value="${esc(rec.expected_amount)}" required /></div>
+            <div class="form-group"><label class="form-label">Koordinatör Öğretmen</label><input class="input" name="teacher_name" value="${esc(rec.teacher_name || "")}" /></div>
+            <div class="form-group"><label class="form-label">İşletme Telefon</label><input class="input" name="business_phone" value="${esc(rec.business_phone || "")}" /></div>
+          </div>
+          <div class="form-group"><label class="form-label">İdare Notu</label><input class="input" name="admin_note" value="${esc(rec.admin_note || "")}" /></div>
+          <button type="submit" class="btn btn-primary" style="width:100%;">💾 Kaydı Güncelle</button>
+        </form>
+      `);
+      box.querySelector("#er-close").onclick = closeModal;
+      box.querySelector("#er-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          await apiFetch(`/api/v1/records/${rec.id}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              student_name: f.student_name.value.trim(),
+              business_name: f.business_name.value.trim(),
+              month: f.month.value.trim(),
+              expected_amount: parseFloat(f.expected_amount.value || "0"),
+              teacher_name: f.teacher_name.value.trim(),
+              business_phone: f.business_phone.value.trim(),
+              admin_note: f.admin_note.value.trim(),
+            }),
+          });
+          invalidateRecordCache(rec.id);
+          toast("✅ Öğrenci kaydı güncellendi!", "success");
+          closeModal();
+          onFiltersChanged({ month: state.selectedMonth });
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      };
+    });
+    pane.querySelector("#btn-del-rec")?.addEventListener("click", async () => {
+      if (!confirm(`'${rec.student_name}' (${rec.month}) kaydını ve varsa yüklü dekontlarını kalıcı olarak silmek istediğinize emin misiniz?`)) return;
+      try {
+        const res = await apiFetch(`/api/v1/records/${rec.id}`, { method: "DELETE" });
+        invalidateRecordCache(rec.id);
+        toast("🗑️ Öğrenci kaydı silindi.", "success");
+        if (res.counts) onCountsUpdated(res.counts);
+        onFiltersChanged({ month: state.selectedMonth });
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
     pane.querySelector("#btn-open-external")?.addEventListener("click", async () => {
       if (!curFile) return;
       try {

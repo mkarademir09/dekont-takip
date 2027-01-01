@@ -1,4 +1,4 @@
-const CACHE_NAME = "dekont-takip-pwa-v3";
+const CACHE_NAME = "dekont-takip-pwa-v4";
 const SHARE_CACHE = "dekont-share-target-v1";
 
 self.addEventListener("install", (event) => {

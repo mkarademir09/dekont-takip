@@ -38,9 +38,29 @@ CREATE TABLE IF NOT EXISTS users (
   UNIQUE(school_id, username)
 );
 
+CREATE TABLE IF NOT EXISTS periods (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  year INTEGER NOT NULL DEFAULT 2026,
+  month_num INTEGER NOT NULL DEFAULT 12,
+  month_label TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1,
+  is_archived INTEGER NOT NULL DEFAULT 0,
+  drive_folder_id TEXT NOT NULL DEFAULT '',
+  drive_pending_folder_id TEXT NOT NULL DEFAULT '',
+  drive_approved_folder_id TEXT NOT NULL DEFAULT '',
+  drive_missing_folder_id TEXT NOT NULL DEFAULT '',
+  drive_rejected_folder_id TEXT NOT NULL DEFAULT '',
+  drive_sources_folder_id TEXT NOT NULL DEFAULT '',
+  drive_sheet_file_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS receipt_records (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+  period_id INTEGER REFERENCES periods(id) ON DELETE SET NULL,
   business_name TEXT NOT NULL,
   student_name TEXT NOT NULL,
   month TEXT NOT NULL,

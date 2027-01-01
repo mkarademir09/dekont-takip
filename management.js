@@ -2,13 +2,35 @@ import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } f
 import { parseXlsxInBrowser } from "./excel_browser.js";
 import { closeModal, esc, formatDate, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
 
-export async function renderManagement(container, { user, months, initialTab = "excel", onSchoolUpdated, onDataChanged }) {
+const TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const TR_MONTHS_UPPER = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
+
+function buildPeriodFolderName(year, monthNum) {
+  const idx = Math.max(1, Math.min(12, Number(monthNum) || 1)) - 1;
+  return `${Number(year) || new Date().getFullYear()}-${String(idx + 1).padStart(2, "0")}-${TR_MONTHS_UPPER[idx]} DEKONTLARI`;
+}
+
+export async function renderManagement(container, { user, months, periods = [], activePeriodId = null, selectedPeriodId = null, initialTab = "excel", onSchoolUpdated, onPeriodChanged, onDataChanged }) {
   let subTab = initialTab; // excel | drive | users | settings | schools
   let usersList = [];
+  let userSearch = "";
+  let userRoleFilter = "ALL";
+  let periodsList = [...(periods || [])];
+  let curActivePeriodId = activePeriodId;
+  let curSelectedPeriodId = selectedPeriodId || activePeriodId;
   let schoolSettings = user.school;
   let driveStatus = null;
   let schoolsAll = [];
   let netInfo = null;
+
+  async function refreshPeriods() {
+    try {
+      const res = await apiFetch("/api/v1/periods");
+      periodsList = res.periods || [];
+      curActivePeriodId = res.active_period_id || periodsList.find((p) => p.is_active)?.id || null;
+      if (!curSelectedPeriodId || curSelectedPeriodId === "ALL") curSelectedPeriodId = curActivePeriodId;
+    } catch (_) {}
+  }
 
   async function refreshUsers() {
     const res = await apiFetch("/api/v1/admin/users");
@@ -17,7 +39,8 @@ export async function renderManagement(container, { user, months, initialTab = "
 
   async function refreshDrive() {
     try {
-      driveStatus = await apiFetch("/api/v1/drive/status");
+      const qs = curSelectedPeriodId && curSelectedPeriodId !== "ALL" ? `?period_id=${encodeURIComponent(curSelectedPeriodId)}` : "";
+      driveStatus = await apiFetch(`/api/v1/drive/status${qs}`);
     } catch (_) {
       driveStatus = null;
     }
@@ -50,7 +73,7 @@ export async function renderManagement(container, { user, months, initialTab = "
             <p style="font-size:13px; color:var(--text-muted);">Mevcut Excel listenizi içeri aktarın, rapor/ZIP indirin, öğretmen ve işletme hesaplarını tek tıkla oluşturun.</p>
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📊 Excel & Arşiv</button>
+            <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📅 Dönem & Excel</button>
             <button class="btn ${subTab === "drive" ? "btn-primary" : "btn-outline"}" data-mtab="drive">☁️ Google Drive</button>
             <button class="btn ${subTab === "users" ? "btn-primary" : "btn-outline"}" data-mtab="users">👥 Kullanıcılar</button>
             <button class="btn ${subTab === "settings" ? "btn-primary" : "btn-outline"}" data-mtab="settings">⚙️ Okul & Mobil QR</button>
@@ -132,24 +155,46 @@ export async function renderManagement(container, { user, months, initialTab = "
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">🗂️ Otomatik Klasör Yapısı</div></div>
+          <div class="card-header"><div class="card-title">🗂️ Dönem Klasör Yapısı ${ds.active_period ? `(${esc(ds.active_period.name)})` : ""}</div></div>
           ${
             ds.connected && f.root?.url
               ? `
                 <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:12px;">
-                  İdare panelinde verdiğiniz kararlar bu klasörlere anında yansır:
+                  İdare panelinde verdiğiniz kararlar ve yüklediğiniz Excel veri kaynakları <strong>bu dönemin</strong> Drive klasöründe toplanır:
                 </p>
                 <div style="display:flex; flex-direction:column; gap:8px;">
+                  ${ds.school_root_url ? `<a href="${esc(ds.school_root_url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🏛️ Okul Ana Klasörü (Dekont Takip Pro - ${esc(user.school.code)}) ↗</a>` : ""}
+                  <a href="${esc(f.root.url)}" target="_blank" rel="noopener" class="btn btn-primary" style="justify-content:flex-start;">📂 Dönem Klasörü: ${esc(ds.active_period?.name || "Aktif Dönem")} ↗</a>
                   <a href="${esc(f.pending?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🔎 1 - Kontrol Edilenler (Yeni Yüklenenler) ↗</a>
                   <a href="${esc(f.approved?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">✅ 2 - Onaylananlar (Onaylı Arşiv) ↗</a>
                   <a href="${esc(f.missing?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">⚠️ 3 - Eksikler (Tamamlayıcı Bekleyenler) ↗</a>
                   <a href="${esc(f.rejected?.url || f.root.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">🗑️ 4 - Ret Edilenler (İptal Arşivi) ↗</a>
+                  ${f.sources?.url ? `<a href="${esc(f.sources.url)}" target="_blank" rel="noopener" class="btn btn-outline" style="justify-content:flex-start;">📥 5 - Yüklenen Veri Kaynakları (Excel Dosyaları) ↗</a>` : ""}
                   ${ds.sheet_url ? `<a href="${esc(ds.sheet_url)}" target="_blank" rel="noopener" class="btn btn-success" style="justify-content:flex-start;">📊 Dekont Sonuç Tablosu (Google E-Tablo) ↗</a>` : ""}
                 </div>
+                ${
+                  (ds.periods || []).length > 1
+                    ? `<hr style="margin:14px 0; border:none; border-top:1px solid var(--border);" />
+                       <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">📦 Tüm Dönem Klasörleri (${ds.periods.length})</div>
+                       <div style="display:flex; flex-direction:column; gap:6px;">
+                         ${ds.periods
+                           .map(
+                             (p) => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12.5px; padding:6px 8px; background:var(--surface-alt); border-radius:8px;">
+                               <span><strong>${esc(p.name)}</strong> ${p.is_active ? `<span class="badge badge-ONAYLANDI">Aktif</span>` : `<span class="badge badge-BEKLIYOR">Arşiv</span>`}</span>
+                               <span style="display:flex; gap:6px;">
+                                 ${p.drive_folder_url ? `<a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">📁 Klasör</a>` : ""}
+                                 ${p.sheet_url ? `<a href="${esc(p.sheet_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">📊 Tablo</a>` : ""}
+                               </span>
+                             </div>`
+                           )
+                           .join("")}
+                       </div>`
+                    : ""
+                }
               `
               : `<div class="empty-state" style="padding:30px 10px;">
                   <div class="empty-icon">📁</div>
-                  <div>Google Drive bağlandığında 4 otomatik klasör linkiniz burada görünecek.</div>
+                  <div>Google Drive bağlandığında dönem klasör linkleriniz burada görünecek.</div>
                 </div>`
           }
         </div>
@@ -199,26 +244,127 @@ export async function renderManagement(container, { user, months, initialTab = "
   }
 
   function renderExcelTab(body) {
-    const monthOpts = [`<option value="ALL">Tüm Aylar</option>`]
+    const monthOpts = [`<option value="ALL">Tüm Maaş Ayları</option>`]
       .concat((months || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`))
+      .join("");
+    const activePeriodObj = periodsList.find((p) => p.is_active) || periodsList[0] || null;
+    const targetPeriodObj = periodsList.find((p) => String(p.id) === String(curSelectedPeriodId)) || activePeriodObj;
+    const now = new Date();
+    const defMonthNum = now.getMonth() === 0 ? 12 : now.getMonth();
+    const defYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+    const defPeriodName = buildPeriodFolderName(defYear, defMonthNum);
+
+    const periodSelectOpts = periodsList
+      .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
       .join("");
 
     body.innerHTML = `
+      <div class="card" style="margin-bottom:18px; border-color:#c7d2fe; background:linear-gradient(180deg,#ffffff,#f8faff);">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">📅 Dönem Yönetimi & Yeni Dönem Başlat</div>
+            <div style="font-size:12.5px; color:var(--text-muted);">
+              Yeni dönem açtığınızda Google Drive'daki <strong>Dekont Takip Pro - ${esc(user.school.code)}</strong> klasörü içinde yeni dönem klasörü, 5 alt klasör (Kontrol, Onaylanan, Eksik, Ret, Veri Kaynakları) ve dönem Sonuç Tablosu otomatik oluşur.
+              Önceki dönem arşivlenir (İdare ve Öğretmenler geriye dönük görür; İşletmeler yalnızca aktif dönemi görür).
+            </div>
+          </div>
+          ${activePeriodObj ? `<span class="badge badge-ONAYLANDI">🟢 Aktif: ${esc(activePeriodObj.name)}</span>` : ""}
+        </div>
+
+        <form id="new-period-form" style="background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:14px;">
+          <div style="display:grid; grid-template-columns:110px 150px 1fr; gap:10px; margin-bottom:10px;">
+            <div>
+              <label class="form-label">Yıl</label>
+              <select class="select" name="year" id="np-year">
+                ${[2025, 2026, 2027, 2028].map((y) => `<option value="${y}" ${y === defYear ? "selected" : ""}>${y}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Dönem Ayı</label>
+              <select class="select" name="month_num" id="np-month">
+                ${TR_MONTHS.map((m, idx) => `<option value="${idx + 1}" ${idx + 1 === defMonthNum ? "selected" : ""}>${String(idx + 1).padStart(2, "0")} - ${m}</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label class="form-label">Drive Dönem Klasörü Adı (Düzenlenebilir)</label>
+              <input class="input" name="name" id="np-name" value="${esc(defPeriodName)}" required />
+            </div>
+          </div>
+
+          <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin-bottom:12px; font-size:13px;">
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" name="copy_prev" id="np-copy-prev" />
+              <span>Önceki dönemin öğrenci listesini kopyala (Excel yükleyecekseniz işaretsiz bırakın)</span>
+            </label>
+            <input class="input" type="number" step="0.01" name="new_amount_override" id="np-amt-override" placeholder="Opsiyonel yeni ücret (TL)" style="width:190px; display:none;" />
+            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+              <input type="checkbox" name="notify_all" />
+              <span>📢 Herkese "Yeni Dönem Başladı" bildirimi gönder</span>
+            </label>
+          </div>
+          <button type="submit" class="btn btn-primary">🚀 Yeni Dönemi Başlat & Drive Klasörlerini Oluştur</button>
+        </form>
+
+        ${
+          periodsList.length > 0
+            ? `<div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Dönem Klasörü</th>
+                      <th>Durum</th>
+                      <th>Kayıt</th>
+                      <th>Google Drive</th>
+                      <th style="text-align:right;">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${periodsList
+                      .map(
+                        (p) => `<tr>
+                          <td><strong>📂 ${esc(p.name)}</strong></td>
+                          <td>${p.is_active ? `<span class="badge badge-ONAYLANDI">🟢 Aktif Dönem</span>` : `<span class="badge badge-BEKLIYOR">📦 Arşiv</span>`}</td>
+                          <td>${p.records_count !== undefined ? `<strong>${p.records_count}</strong>` : "-"}</td>
+                          <td style="white-space:nowrap;">
+                            ${p.drive_folder_url ? `<a href="${esc(p.drive_folder_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm">📁 Klasör</a>` : `<span style="font-size:11.5px; color:var(--text-muted);">-</span>`}
+                            ${p.sheet_url ? `<a href="${esc(p.sheet_url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="margin-left:4px;">📊 E-Tablo</a>` : ""}
+                          </td>
+                          <td style="text-align:right; white-space:nowrap;">
+                            <button type="button" class="btn btn-outline btn-sm" data-view-period="${p.id}">👁️ Görüntüle</button>
+                            ${!p.is_active ? `<button type="button" class="btn btn-primary btn-sm" data-activate-period="${p.id}">Aktif Yap</button>` : ""}
+                          </td>
+                        </tr>`
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+            : ""
+        }
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <div class="card-header"><div class="card-title">📥 Excel'den Toplu Liste Yükle (.xlsx)</div></div>
-          <p style="font-size:12.5px; color:var(--text-muted); margin-bottom:14px;">
-            Mevcut Google E-Tablonuzu <strong>Dosya → İndir → Microsoft Excel (.xlsx)</strong> olarak indirip buraya yükleyebilirsiniz.
-            <strong>Toplu LİSTE</strong> ve <strong>Ayarlar</strong> sayfaları otomatik tanınır, mevcut kayıtlar mükerrer olmadan güncellenir.
-          </p>
+          <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; padding:10px 12px; border-radius:9px; font-size:12.5px; margin-bottom:12px;">
+            <strong>📌 Geriye Dönük Maaş Kuralı:</strong> Excel'inizdeki tüm satırlar (aynı dönemde geriye dönük <em>Kasım</em> maaşı gibi kayıtlar dahil) seçili <strong>Dönem</strong> klasöründe toplanır. Yüklediğiniz Excel dosyası da otomatik olarak Drive'daki <strong>5 - Yüklenen Veri Kaynakları</strong> klasörüne yedeklenir.
+          </div>
           <form id="excel-import-form">
+            ${
+              periodsList.length
+                ? `<div class="form-group">
+                    <label class="form-label">Hedef Dönem Klasörü</label>
+                    <select class="select" name="period_id" id="import-period-select">${periodSelectOpts}</select>
+                  </div>`
+                : ""
+            }
             <div class="form-group">
               <input type="file" name="file" accept=".xlsx" class="input" required />
             </div>
             <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px; font-size:13px;">
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="import_users" checked />
-                <span><strong>Ayarlar / Sayfa2</strong> kullanıcılarını da içeri aktar (başlangıç şifresi: <strong>123456</strong>, ilk girişte değiştirir)</span>
+                <span><strong>Ayarlar / Sayfa2</strong> kullanıcılarını da içeri aktar (başlangıç şifresi: <strong>123456</strong>)</span>
               </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="overwrite_status" />
@@ -229,7 +375,7 @@ export async function renderManagement(container, { user, months, initialTab = "
                 <span>📢 Yükleme bitince tüm öğretmen ve işletmelere "Yeni Liste Yayınlandı" bildirimi gönder</span>
               </label>
             </div>
-            <button type="submit" class="btn btn-primary">📥 Excel Dosyasını İçeri Aktar</button>
+            <button type="submit" class="btn btn-primary">📥 Excel'i İçeri Aktar & Drive'a Yedekle</button>
           </form>
           <div id="import-result" style="margin-top:12px;"></div>
 
@@ -247,7 +393,7 @@ export async function renderManagement(container, { user, months, initialTab = "
                 <option value="ALL_INC_ADMIN">👥 Herkes (İdare dahil)</option>
               </select>
               <input class="input" name="title" placeholder="Başlık (Örn: Dekont Hatırlatması)" required />
-              <select class="select" name="month" title="Dekont yüklemeyenler filtresi için ay seçimi">
+              <select class="select" name="month" title="Dekont yüklemeyenler filtresi için maaş ayı">
                 ${monthOpts}
               </select>
             </div>
@@ -260,47 +406,190 @@ export async function renderManagement(container, { user, months, initialTab = "
         </div>
 
         <div class="card">
-          <div class="card-header"><div class="card-title">📤 Raporlar, Drive Sonuç Tablosu & Arşiv</div></div>
-          <div class="form-group">
-            <label class="form-label">Dönem / Ay Filtresi</label>
-            <select id="export-month" class="select">${monthOpts}</select>
+          <div class="card-header"><div class="card-title">📤 Dönem Sonuç Tablosu & Raporlar</div></div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+            ${
+              periodsList.length
+                ? `<div class="form-group" style="margin-bottom:0;">
+                    <label class="form-label">Dönem</label>
+                    <select id="export-period" class="select">${periodSelectOpts}</select>
+                  </div>`
+                : ""
+            }
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label">Maaş Ayı Filtresi</label>
+              <select id="export-month" class="select">${monthOpts}</select>
+            </div>
           </div>
           <div style="display:flex; flex-direction:column; gap:10px;">
-            <button type="button" class="btn btn-primary" id="btn-sync-drive-sheet">☁️ Sonuç Tablosunu Drive'a Kaydet / Güncelle (Google E-Tablo)</button>
+            <button type="button" class="btn btn-primary" id="btn-sync-drive-sheet">☁️ Dönem Sonuç Tablosunu Drive'a Kaydet / Güncelle (E-Tablo)</button>
             <div id="drive-sheet-link-box"></div>
             <button type="button" class="btn btn-success" id="btn-export-excel">📊 Excel / CSV Raporu Bilgisayara İndir</button>
             ${!isCloudMode() ? `<button type="button" class="btn btn-outline" id="btn-export-zip">🗜️ Onaylı Dekontları ZIP İndir</button>` : ""}
           </div>
+
           <hr style="margin:18px 0; border:none; border-top:1px solid var(--border);" />
-          <div class="card-header" style="margin-bottom:10px;"><div class="card-title">➕ Tekil Öğrenci Kaydı Ekle</div></div>
+          <div class="card-header" style="margin-bottom:10px;"><div class="card-title">💰 Toplu Ücret Güncelleme (${esc(targetPeriodObj?.name || "Aktif Dönem")})</div></div>
+          <form id="bulk-amount-form">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+              <select class="select" name="mode" id="ba-mode" style="grid-column:1 / -1;">
+                <option value="replace">Belirli Ücreti Değiştir (Örn: 6631.08 → 8400)</option>
+                <option value="fixed">Dönemdeki Tüm Öğrencilere Sabit Ücret Ata</option>
+                <option value="percent">Yüzde (%) Artış Uygula</option>
+              </select>
+              <input class="input" name="old_amount" id="ba-old" type="number" step="0.01" placeholder="Eski Ücret (Örn: 6631.08)" />
+              <input class="input" name="new_amount" id="ba-new" type="number" step="0.01" placeholder="Yeni Ücret (TL)" />
+              <input class="input" name="percent" id="ba-pct" type="number" step="0.1" placeholder="Artış % (Örn: 30)" style="display:none; grid-column:1 / -1;" />
+            </div>
+            <button type="submit" class="btn btn-outline btn-sm">💰 Ücretleri Toplu Güncelle</button>
+          </form>
+
+          <hr style="margin:18px 0; border:none; border-top:1px solid var(--border);" />
+          <div class="card-header" style="margin-bottom:10px;"><div class="card-title">➕ Tekil Öğrenci Kaydı Ekle (${esc(targetPeriodObj?.name || "Aktif Dönem")})</div></div>
           <form id="manual-record-form">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
               <input class="input" name="student_name" placeholder="Öğrenci Adı Soyadı" required />
               <input class="input" name="business_name" placeholder="İşletme Adı" required />
-              <input class="input" name="month" placeholder="Ay (Örn: Aralık)" required />
+              <input class="input" name="month" placeholder="Maaş Ayı (Örn: Aralık / Kasım)" value="${esc(targetPeriodObj?.month_label || "")}" required />
               <input class="input" name="expected_amount" type="number" step="0.01" placeholder="Ücret (TL)" required />
               <input class="input" name="teacher_name" placeholder="Koordinatör Öğretmen" />
               <input class="input" name="business_phone" placeholder="İşletme Tel (WhatsApp)" />
             </div>
-            <button type="submit" class="btn btn-outline" style="margin-top:10px;">➕ Kaydı Ekle</button>
+            <button type="submit" class="btn btn-outline" style="margin-top:10px;">➕ Kaydı Bu Döneme Ekle</button>
           </form>
         </div>
       </div>
     `;
 
+    // Wire New Period form
+    const npYear = body.querySelector("#np-year");
+    const npMonth = body.querySelector("#np-month");
+    const npName = body.querySelector("#np-name");
+    const updateSuggestedName = () => {
+      if (npName) npName.value = buildPeriodFolderName(npYear.value, npMonth.value);
+    };
+    npYear?.addEventListener("change", updateSuggestedName);
+    npMonth?.addEventListener("change", updateSuggestedName);
+    body.querySelector("#np-copy-prev")?.addEventListener("change", (e) => {
+      const ov = body.querySelector("#np-amt-override");
+      if (ov) ov.style.display = e.target.checked ? "block" : "none";
+    });
+
+    body.querySelector("#new-period-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const btn = f.querySelector('button[type="submit"]');
+      const mNum = Number(f.month_num.value);
+      const pName = f.name.value.trim();
+      if (!confirm(`'${pName}' yeni dönem olarak başlatılsın mı?\n\nÖnceki dönem arşive alınacak ve Google Drive'da yeni dönem klasörü + 5 alt klasör otomatik oluşturulacaktır.`)) return;
+      btn.disabled = true;
+      btn.textContent = "Dönem ve Drive klasörleri oluşturuluyor...";
+      try {
+        const res = await apiFetch("/api/v1/periods", {
+          method: "POST",
+          body: JSON.stringify({
+            year: Number(f.year.value),
+            month_num: mNum,
+            month_label: TR_MONTHS[mNum - 1],
+            name: pName,
+            set_active: true,
+            copy_from_period_id: f.copy_prev.checked && activePeriodObj ? activePeriodObj.id : null,
+            new_amount_override: f.copy_prev.checked ? f.new_amount_override.value : null,
+            notify_all: f.notify_all.checked,
+          }),
+        });
+        if (res.school) onSchoolUpdated(res.school);
+        if (res.drive_error) {
+          toast(`Dönem açıldı ancak Drive uyarısı: ${res.drive_error}`, "warning");
+        } else {
+          toast(`🚀 '${pName}' dönemi açıldı ve Drive klasörleri oluşturuldu!${res.copied_count ? ` (${res.copied_count} öğrenci kopyalandı)` : ""}`, "success");
+        }
+        await refreshPeriods();
+        curSelectedPeriodId = res.period?.id || curActivePeriodId;
+        if (onPeriodChanged) await onPeriodChanged(curSelectedPeriodId);
+        draw();
+      } catch (err) {
+        toast(err.message, "error");
+        btn.disabled = false;
+        btn.textContent = "🚀 Yeni Dönemi Başlat & Drive Klasörlerini Oluştur";
+      }
+    });
+
+    body.querySelectorAll("[data-view-period]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = Number(btn.dataset.viewPeriod);
+        curSelectedPeriodId = pid;
+        if (onPeriodChanged) await onPeriodChanged(pid);
+        toast("Seçilen dönem görüntülendi.", "info");
+        draw();
+      });
+    });
+
+    body.querySelectorAll("[data-activate-period]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = Number(btn.dataset.activatePeriod);
+        if (!confirm("Bu dönem tekrar Aktif Dönem yapılsın mı? İşletmeler yalnızca aktif dönemi görebilir.")) return;
+        try {
+          const res = await apiFetch(`/api/v1/periods/${pid}/activate`, { method: "POST" });
+          if (res.school) onSchoolUpdated(res.school);
+          await refreshPeriods();
+          curSelectedPeriodId = pid;
+          if (onPeriodChanged) await onPeriodChanged(pid);
+          toast("✅ Aktif dönem değiştirildi!", "success");
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+
+    body.querySelector("#ba-mode")?.addEventListener("change", (e) => {
+      const m = e.target.value;
+      body.querySelector("#ba-old").style.display = m === "replace" ? "block" : "none";
+      body.querySelector("#ba-new").style.display = m === "percent" ? "none" : "block";
+      body.querySelector("#ba-pct").style.display = m === "percent" ? "block" : "none";
+    });
+
+    body.querySelector("#bulk-amount-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      const mode = f.mode.value;
+      if (!confirm("Seçili dönemdeki eşleşen öğrenci ücretleri toplu olarak güncellensin mi?")) return;
+      try {
+        const res = await apiFetch("/api/v1/records/bulk-update-amount", {
+          method: "POST",
+          body: JSON.stringify({
+            period_id: targetPeriodObj?.id || curActivePeriodId,
+            mode,
+            old_amount: f.old_amount.value ? Number(f.old_amount.value) : null,
+            new_amount: f.new_amount.value ? Number(f.new_amount.value) : null,
+            percent: f.percent.value ? Number(f.percent.value) : null,
+          }),
+        });
+        toast(`💰 ${res.updated_count} öğrencinin beklenen ücreti güncellendi!`, "success");
+        onDataChanged();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
     body.querySelector("#excel-import-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const form = e.target;
       const btn = form.querySelector('button[type="submit"]');
+      const chosenFile = form.file.files[0];
+      const chosenPeriodId = form.period_id ? Number(form.period_id.value) : (targetPeriodObj?.id || curActivePeriodId);
       btn.disabled = true;
-      btn.textContent = "Aktarılıyor...";
+      btn.textContent = "Aktarılıyor ve Drive'a yedekleniyor...";
       try {
         let res;
+        let sourceBackupHtml = "";
         if (isCloudMode()) {
-          const parsed = await parseXlsxInBrowser(form.file.files[0], { importUsers: form.import_users.checked });
+          const parsed = await parseXlsxInBrowser(chosenFile, { importUsers: form.import_users.checked });
           res = await apiFetch("/api/v1/admin/import-rows", {
             method: "POST",
             body: JSON.stringify({
+              period_id: chosenPeriodId,
               records: parsed.records,
               users: form.import_users.checked ? parsed.users : [],
               use_default_password: true,
@@ -309,34 +598,50 @@ export async function renderManagement(container, { user, months, initialTab = "
               notify_all: form.notify_all ? form.notify_all.checked : false,
             }),
           });
+          // Archive the uploaded source .xlsx file into Drive "5 - Yüklenen Veri Kaynakları"
+          try {
+            const sfd = new FormData();
+            sfd.append("file", chosenFile);
+            if (chosenPeriodId) sfd.append("period_id", String(chosenPeriodId));
+            const sRes = await apiFetch("/api/v1/drive/upload-source", { method: "POST", body: sfd });
+            if (sRes.link) {
+              sourceBackupHtml = `<div style="margin-top:6px;">☁️ Kaynak Excel dosyası Drive'daki <strong>5 - Yüklenen Veri Kaynakları</strong> klasörüne yedeklendi: <a href="${esc(sRes.link)}" target="_blank" rel="noopener" style="text-decoration:underline; font-weight:700;">${esc(sRes.filename)} ↗</a></div>`;
+            }
+          } catch (_) {}
         } else {
           const fd = new FormData();
-          fd.append("file", form.file.files[0]);
+          fd.append("file", chosenFile);
           fd.append("import_users", form.import_users.checked ? "true" : "false");
           fd.append("overwrite_status", form.overwrite_status.checked ? "true" : "false");
           res = await apiFetch("/api/v1/admin/import-excel", { method: "POST", body: fd });
         }
         body.querySelector("#import-result").innerHTML = `
           <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:13px;">
-            ✅ Aktarım tamamlandı! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>${res.notified_count ? `, Bildirilen kişi: <strong>${res.notified_count}</strong>` : ""}.
+            ✅ Aktarım tamamlandı${res.period_name ? ` (<strong>${esc(res.period_name)}</strong>)` : ""}! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>${res.notified_count ? `, Bildirilen kişi: <strong>${res.notified_count}</strong>` : ""}.
+            ${sourceBackupHtml}
           </div>
         `;
         toast("Excel başarıyla içeri aktarıldı!", "success");
+        await refreshPeriods();
         onDataChanged();
       } catch (err) {
         toast(err.message, "error");
       } finally {
         btn.disabled = false;
-        btn.textContent = "📥 Excel Dosyasını İçeri Aktar";
+        btn.textContent = "📥 Excel'i İçeri Aktar & Drive'a Yedekle";
       }
     });
 
     body.querySelector("#btn-export-excel").addEventListener("click", async () => {
       const m = body.querySelector("#export-month").value;
+      const pEl = body.querySelector("#export-period");
+      const pid = pEl ? pEl.value : (targetPeriodObj?.id || "");
       try {
         if (isCloudMode()) {
-          const data = await apiFetch(`/api/v1/records/?month=${encodeURIComponent(m)}`);
-          const rows = [["İŞLETME ADI", "Öğrenci ADI", "AY", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı"]];
+          const qs = new URLSearchParams({ month: m });
+          if (pid) qs.set("period_id", pid);
+          const data = await apiFetch(`/api/v1/records/?${qs.toString()}`);
+          const rows = [["İŞLETME ADI", "Öğrenci ADI", "MAAŞ AYI", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı"]];
           for (const r of data.records || []) {
             rows.push([r.business_name, r.student_name, r.month, r.expected_amount, r.teacher_name, r.status, r.admin_note, r.active_file_count]);
           }
@@ -363,23 +668,26 @@ export async function renderManagement(container, { user, months, initialTab = "
     body.querySelector("#btn-sync-drive-sheet")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;
       const m = body.querySelector("#export-month").value;
+      const pEl = body.querySelector("#export-period");
+      const pid = pEl ? Number(pEl.value) : (targetPeriodObj?.id || null);
       btn.disabled = true;
-      btn.textContent = "☁️ Drive'daki Sonuç Tablosu güncelleniyor...";
+      btn.textContent = "☁️ Dönem Sonuç Tablosu güncelleniyor...";
       try {
         const res = await apiFetch("/api/v1/drive/sync-excel", {
           method: "POST",
-          body: JSON.stringify({ month: m }),
+          body: JSON.stringify({ month: m, period_id: pid }),
         });
-        toast(`✅ ${res.row_count} satırlık Sonuç Tablosu Drive'da güncellendi!`, "success");
+        toast(`✅ ${res.sheet_title || "Sonuç Tablosu"} (${res.row_count} satır) Drive'da güncellendi!`, "success");
         const linkBox = body.querySelector("#drive-sheet-link-box");
         if (linkBox && res.url) {
-          linkBox.innerHTML = `<a href="${esc(res.url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="width:100%;">📊 Sonuç Tablosunu Google E-Tablolarda Aç ↗</a>`;
+          linkBox.innerHTML = `<a href="${esc(res.url)}" target="_blank" rel="noopener" class="btn btn-outline btn-sm" style="width:100%;">📊 ${esc(res.sheet_title || "Sonuç Tablosu")} — Google E-Tablolarda Aç ↗</a>`;
         }
+        await refreshPeriods();
       } catch (err) {
         toast(err.message, "error");
       } finally {
         btn.disabled = false;
-        btn.textContent = "☁️ Sonuç Tablosunu Drive'a Kaydet / Güncelle (Google E-Tablo)";
+        btn.textContent = "☁️ Dönem Sonuç Tablosunu Drive'a Kaydet / Güncelle (E-Tablo)";
       }
     });
 
@@ -396,6 +704,7 @@ export async function renderManagement(container, { user, months, initialTab = "
             message: f.message.value,
             target_role: f.target_role.value,
             month: f.month ? f.month.value : "ALL",
+            period_id: targetPeriodObj?.id || curActivePeriodId,
           }),
         });
         toast(
@@ -442,6 +751,7 @@ export async function renderManagement(container, { user, months, initialTab = "
         await apiFetch("/api/v1/records/", {
           method: "POST",
           body: JSON.stringify({
+            period_id: targetPeriodObj?.id || curActivePeriodId,
             student_name: f.student_name.value,
             business_name: f.business_name.value,
             month: f.month.value,
@@ -450,8 +760,9 @@ export async function renderManagement(container, { user, months, initialTab = "
             business_phone: f.business_phone.value,
           }),
         });
-        toast("Yeni öğrenci kaydı eklendi!", "success");
+        toast("Yeni öğrenci kaydı seçili döneme eklendi!", "success");
         f.reset();
+        await refreshPeriods();
         onDataChanged();
       } catch (err) {
         toast(err.message, "error");
@@ -460,11 +771,23 @@ export async function renderManagement(container, { user, months, initialTab = "
   }
 
   function renderUsersTab(body) {
+    const needle = userSearch.trim().toLowerCase();
+    const filteredUsers = usersList.filter((u) => {
+      if (userRoleFilter !== "ALL" && u.role !== userRoleFilter) return false;
+      if (!needle) return true;
+      return (
+        (u.username || "").toLowerCase().includes(needle) ||
+        (u.full_name || "").toLowerCase().includes(needle) ||
+        (u.related_name || "").toLowerCase().includes(needle)
+      );
+    });
+    const shareUrlBase = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school.code)}`;
+
     body.innerHTML = `
       <div class="card" style="margin-bottom:16px;">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <div class="card-title">👥 Okul Kullanıcıları (${usersList.length})</div>
+            <div class="card-title">👥 Okul Kullanıcıları (${filteredUsers.length} / ${usersList.length})</div>
             <div style="font-size:12px; color:var(--text-muted);">Başlangıç şifresi <strong>123456</strong>'dır; kullanıcılar ilk girişte kendi şifrelerini belirler.</div>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
@@ -473,6 +796,15 @@ export async function renderManagement(container, { user, months, initialTab = "
             <button class="btn btn-warning btn-sm" id="btn-reset-all-pass" style="background:#fef3c7; color:#92400e; border:1px solid #fcd34d;">🔄 Tüm Şifreleri Sıfırla (123456)</button>
             <button class="btn btn-primary btn-sm" id="btn-add-user">➕ Yeni Kullanıcı</button>
           </div>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 180px; gap:8px; margin-bottom:12px;">
+          <input class="input" id="users-search" type="search" placeholder="🔍 Kullanıcı adı, öğretmen veya işletme ara..." value="${esc(userSearch)}" />
+          <select class="select" id="users-role-filter">
+            <option value="ALL" ${userRoleFilter === "ALL" ? "selected" : ""}>Tüm Yetkiler</option>
+            <option value="OGRETMEN" ${userRoleFilter === "OGRETMEN" ? "selected" : ""}>👨‍🏫 Öğretmenler</option>
+            <option value="ISLETME" ${userRoleFilter === "ISLETME" ? "selected" : ""}>🏢 İşletmeler</option>
+            <option value="IDARE" ${userRoleFilter === "IDARE" ? "selected" : ""}>🏛️ İdare</option>
+          </select>
         </div>
         <div class="table-wrap">
           <table class="data-table">
@@ -487,17 +819,18 @@ export async function renderManagement(container, { user, months, initialTab = "
               </tr>
             </thead>
             <tbody>
-              ${usersList
+              ${filteredUsers
                 .map(
                   (u) => `<tr>
                     <td><strong>${esc(u.username)}</strong></td>
                     <td>${esc(u.full_name)} ${u.related_name && u.related_name !== u.full_name ? `<div style="font-size:11.5px; color:var(--text-muted);">Eşleşme: ${esc(u.related_name)}</div>` : ""}</td>
                     <td><span class="badge badge-role">${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
-                    <td>${u.must_change_password ? `<span class="badge badge-BEKLIYOR">🔑 İlk Giriş Bekliyor</span>` : `<span class="badge badge-ONAYLANDI">✓ Şifre Belirlendi</span>`}</td>
+                    <td>${u.must_change_password ? `<span class="badge badge-BEKLIYOR">🔑 İlk Şifre: 123456</span>` : `<span class="badge badge-ONAYLANDI">✓ Şifre Belirlendi</span>`}</td>
                     <td style="font-size:12px; color:var(--text-muted);">${esc(formatDate(u.last_login) || "Hiç girmedi")}</td>
                     <td style="text-align:right; white-space:nowrap;">
-                      ${u.id !== user.id ? `<button class="btn btn-outline btn-sm" data-quick-reset="${u.id}" data-uname="${esc(u.username)}" title="Şifreyi 123456 yap ve ilk girişte şifre belirlemeye zorla">🔄 123456 Yap</button>` : ""}
-                      <button class="btn btn-outline btn-sm" data-edit-user="${u.id}">✏️ Düzenle</button>
+                      <button class="btn btn-whatsapp btn-sm" data-wa-user="${u.id}" title="Giriş bilgilerini WhatsApp'tan gönder">📲 WP</button>
+                      ${u.id !== user.id ? `<button class="btn btn-outline btn-sm" data-quick-reset="${u.id}" data-uname="${esc(u.username)}" title="Şifreyi 123456 yap ve ilk girişte şifre belirlemeye zorla">🔄 123456</button>` : ""}
+                      <button class="btn btn-outline btn-sm" data-edit-user="${u.id}">✏️</button>
                       ${u.id !== user.id && u.role !== "SUPER_ADMIN" ? `<button class="btn btn-danger btn-sm" data-del-user="${u.id}">Sil</button>` : ""}
                     </td>
                   </tr>`
@@ -508,6 +841,43 @@ export async function renderManagement(container, { user, months, initialTab = "
         </div>
       </div>
     `;
+
+    body.querySelector("#users-search")?.addEventListener("input", (e) => {
+      userSearch = e.target.value;
+      renderUsersTab(body);
+      const inp = body.querySelector("#users-search");
+      inp?.focus();
+      inp?.setSelectionRange(inp.value.length, inp.value.length);
+    });
+    body.querySelector("#users-role-filter")?.addEventListener("change", (e) => {
+      userRoleFilter = e.target.value;
+      renderUsersTab(body);
+    });
+
+    body.querySelectorAll("[data-wa-user]").forEach((btn) => {
+      btn.onclick = () => {
+        const u = usersList.find((x) => String(x.id) === String(btn.dataset.waUser));
+        if (!u) return;
+        const msg = [
+          `📢 *${user.school.name} — Dekont Takip Giriş Bilgileriniz*`,
+          `👤 Ad: ${u.full_name}`,
+          `🏫 Okul Kodu: *${user.school.code}*`,
+          `🔑 Kullanıcı Adı: *${u.username}*`,
+          u.must_change_password ? `🔒 İlk Giriş Şifresi: *123456* (İlk girişte kendi şifrenizi belirleyeceksiniz)` : `🔒 Şifre: Daha önce belirlediğiniz şifre (unuttuysanız idareye yazabilirsiniz)`,
+          ``,
+          `🔗 *Giriş Linki:*`,
+          shareUrlBase,
+          ``,
+          `📲 *Telefona Kurmak İçin:*`,
+          `• Android: Chrome'da aç → Sağ üst ⋮ → Uygulamayı Yükle`,
+          `• iPhone: Safari'de aç → Alt Paylaş (⬆️) → Ana Ekrana Ekle`,
+        ].join("\n");
+        const cleanPhone = String(u.phone || "").replace(/\D/g, "");
+        const waPhone = cleanPhone.length === 10 ? `90${cleanPhone}` : cleanPhone.startsWith("0") ? `9${cleanPhone}` : cleanPhone;
+        const waHref = waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}` : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        window.open(waHref, "_blank", "noopener");
+      };
+    });
 
     body.querySelector("#btn-reset-all-pass").onclick = async () => {
       if (!confirm("Kendi hesabınız hariç okuldaki TÜM kullanıcıların şifreleri 123456 olarak sıfırlansın ve ilk girişte yeni şifre belirlemeye zorlansın mı?")) return;
@@ -832,7 +1202,9 @@ export async function renderManagement(container, { user, months, initialTab = "
     `;
   }
 
-  await refreshSettings();
+  await Promise.all([refreshSettings(), refreshPeriods()]);
   if (subTab === "drive") await refreshDrive();
+  if (subTab === "users") await refreshUsers();
+  if (subTab === "schools") await refreshSchools();
   draw();
 }

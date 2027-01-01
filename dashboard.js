@@ -1,58 +1,73 @@
 import { apiFetch } from "./api.js";
 import { esc, formatDate, formatTL, toast } from "./utils.js";
 
-export async function renderDashboard(container, { selectedMonth, months, onNavigateStatus, onMonthChange }) {
+export async function renderDashboard(container, { selectedMonth, selectedPeriodId, selectedPeriod, months, onNavigateStatus, onOpenManagement, onAutoVerify, onMonthChange }) {
   container.innerHTML = `<div class="page-scroll"><div class="empty-state">Yükleniyor...</div></div>`;
   try {
-    const qs = selectedMonth && selectedMonth !== "ALL" ? `?month=${encodeURIComponent(selectedMonth)}` : "";
+    const params = new URLSearchParams();
+    if (selectedMonth && selectedMonth !== "ALL") params.set("month", selectedMonth);
+    if (selectedPeriodId) params.set("period_id", String(selectedPeriodId));
+    const qs = params.toString() ? `?${params.toString()}` : "";
     const data = await apiFetch(`/api/v1/records/dashboard${qs}`);
     const c = data.counts || {};
 
-    const monthOpts = [`<option value="ALL">Tüm Aylar</option>`]
+    const monthOpts = [`<option value="ALL">Tüm Maaş Ayları</option>`]
       .concat((months || []).map((m) => `<option value="${esc(m)}" ${m === selectedMonth ? "selected" : ""}>${esc(m)}</option>`))
       .join("");
 
+    const periodBadge = selectedPeriod
+      ? `<span class="badge ${selectedPeriod.is_active ? "badge-ONAYLANDI" : "badge-BEKLIYOR"}" style="margin-left:8px; vertical-align:middle;">📂 ${esc(selectedPeriod.name)}${selectedPeriod.is_active ? " (Aktif)" : " (Arşiv)"}</span>`
+      : selectedPeriodId === "ALL"
+      ? `<span class="badge badge-role" style="margin-left:8px; vertical-align:middle;">🗂️ Tüm Dönemler</span>`
+      : "";
+
     container.innerHTML = `
       <div class="page-scroll">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+        <div class="dash-top-row">
           <div>
-            <h2 style="font-size:21px; font-weight:800;">Genel Durum Özeti</h2>
-            <p style="font-size:13px; color:var(--text-muted);">Kartlara tıklayarak doğrudan ilgili kontrol kuyruğuna geçebilirsiniz.</p>
+            <h2 style="font-size:20px; font-weight:800;">Genel Durum Özeti ${periodBadge}</h2>
+            <p style="font-size:12.5px; color:var(--text-muted);">Kartlara dokunarak doğrudan ilgili listeye geçebilirsiniz.</p>
           </div>
-          <div style="display:flex; gap:10px; align-items:center;">
-            <select id="dash-month-select" class="select" style="width:180px;">${monthOpts}</select>
-          </div>
+          <select id="dash-month-select" class="select" style="width:175px;">${monthOpts}</select>
+        </div>
+
+        <div class="quick-action-bar">
+          <button type="button" class="btn btn-primary btn-sm" data-jump="KONTROL">🔎 Kontroldekileri İncele (${c.KONTROL || 0})</button>
+          <button type="button" class="btn btn-outline btn-sm" id="dash-auto-verify">🤖 Otomatik Kontrol</button>
+          <button type="button" class="btn btn-outline btn-sm" data-mgmt="excel">📅 Dönem & Excel</button>
+          <button type="button" class="btn btn-outline btn-sm" data-mgmt="users">👥 Kullanıcılar</button>
+          <button type="button" class="btn btn-outline btn-sm" data-mgmt="drive">☁️ Drive & Tablo</button>
         </div>
 
         <div class="kpi-grid">
-          <div class="kpi-card" data-jump="KONTROL">
+          <div class="kpi-card kpi-accent-info" data-jump="KONTROL">
             <div class="kpi-label">🔎 Kontrol Bekleyen</div>
             <div class="kpi-value" style="color:var(--info);">${c.KONTROL || 0}</div>
             <div class="kpi-sub">İdare onayı bekliyor</div>
           </div>
-          <div class="kpi-card" data-jump="EKSIK">
+          <div class="kpi-card kpi-accent-warn" data-jump="EKSIK">
             <div class="kpi-label">⚠️ Eksik Evrak</div>
             <div class="kpi-value" style="color:var(--warning);">${c.EKSIK || 0}</div>
-            <div class="kpi-sub">Tamamlayıcı dekont bekleniyor</div>
+            <div class="kpi-sub">Tamamlayıcı bekleniyor</div>
           </div>
-          <div class="kpi-card" data-jump="BEKLIYOR">
-            <div class="kpi-label">⏳ Gönderilmeyen</div>
+          <div class="kpi-card kpi-accent-muted" data-jump="BEKLIYOR">
+            <div class="kpi-label">⏳ Yüklenmeyen</div>
             <div class="kpi-value" style="color:#475569;">${c.BEKLIYOR || 0}</div>
-            <div class="kpi-sub">Henüz dekont yüklenmedi</div>
+            <div class="kpi-sub">Dekont henüz yok</div>
           </div>
-          <div class="kpi-card" data-jump="ONAYLANDI">
+          <div class="kpi-card kpi-accent-ok" data-jump="ONAYLANDI">
             <div class="kpi-label">✅ Onaylanan</div>
             <div class="kpi-value" style="color:var(--success);">${c.ONAYLANDI || 0}</div>
-            <div class="kpi-sub">Tamamlanma: %${data.completion_rate} (${data.total} kayıt)</div>
+            <div class="kpi-sub">%${data.completion_rate} (${data.total} kayıt)</div>
           </div>
-          <div class="kpi-card" data-jump="RET">
+          <div class="kpi-card kpi-accent-danger" data-jump="RET">
             <div class="kpi-label">❌ Ret Edilen</div>
             <div class="kpi-value" style="color:var(--danger);">${c.RET || 0}</div>
-            <div class="kpi-sub">Tekrar yükleme bekleniyor</div>
+            <div class="kpi-sub">Tekrar yükleme bekler</div>
           </div>
-          <div class="kpi-card" data-jump="ONAYLANDI">
+          <div class="kpi-card kpi-accent-primary" data-jump="ONAYLANDI">
             <div class="kpi-label">💰 Onaylanan Tutar</div>
-            <div class="kpi-value" style="font-size:21px; color:var(--text);">${formatTL(data.approved_amount)}</div>
+            <div class="kpi-value" style="font-size:19px; color:var(--text);">${formatTL(data.approved_amount)}</div>
             <div class="kpi-sub">Toplam: ${formatTL(data.total_amount)}</div>
           </div>
         </div>
@@ -141,6 +156,12 @@ export async function renderDashboard(container, { selectedMonth, months, onNavi
 
     container.querySelectorAll("[data-jump]").forEach((el) => {
       el.addEventListener("click", () => onNavigateStatus(el.dataset.jump));
+    });
+    container.querySelectorAll("[data-mgmt]").forEach((el) => {
+      el.addEventListener("click", () => onOpenManagement && onOpenManagement(el.dataset.mgmt));
+    });
+    container.querySelector("#dash-auto-verify")?.addEventListener("click", () => {
+      if (onAutoVerify) onAutoVerify();
     });
     container.querySelector("#dash-month-select")?.addEventListener("change", (e) => {
       onMonthChange(e.target.value);

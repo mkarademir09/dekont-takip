@@ -10,13 +10,23 @@ import { closeModal, consumeSharedFilesFromCache, esc, formatBytes, formatTL, op
 const appRoot = document.getElementById("app");
 
 let currentUser = null;
-let activeSection = "KONTROL"; // DASHBOARD | KONTROL | EKSIK | BEKLIYOR | ONAYLANDI | RET | ALL | MANAGEMENT
+let activeSection = "DASHBOARD"; // DASHBOARD | KONTROL | EKSIK | BEKLIYOR | ONAYLANDI | RET | ALL | MANAGEMENT
 let pendingMgmtTab = "excel";
 let pendingSharedFiles = [];
 let selectedMonth = "ALL";
+let selectedPeriodId = null; // number | "ALL" | null (defaults to active period)
+let activePeriodId = null;
+let periodsList = [];
 let counts = { BEKLIYOR: 0, KONTROL: 0, EKSIK: 0, ONAYLANDI: 0, RET: 0, ALL: 0 };
 let filters = { months: [], teachers: [], businesses: [] };
 let activeReviewCtrl = null;
+
+// Capture Android/Chrome PWA install prompt globally
+window.__deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  window.__deferredInstallPrompt = e;
+});
 
 // Register PWA Service Worker (enables Android Install & WhatsApp Share Target)
 if ("serviceWorker" in navigator) {
@@ -180,7 +190,7 @@ function openPasswordModal({ forced = false, onDone = null } = {}) {
   };
 }
 
-function mountAuthenticatedApp(initialSection = "KONTROL") {
+function mountAuthenticatedApp(initialSection = "DASHBOARD") {
   if (currentUser?.must_change_password) {
     appRoot.innerHTML = `<div style="min-height:100vh; background:var(--bg);"></div>`;
     openPasswordModal({
@@ -394,77 +404,83 @@ function renderAdminShell() {
   const school = currentUser.school;
   appRoot.innerHTML = `
     <div class="admin-shell">
-      <aside class="nav-rail">
-        <img src="./icon.svg" alt="Logo" class="rail-logo" id="rail-home" title="Genel Özet" />
-        <nav class="rail-items">
-          <button class="rail-btn ${activeSection === "DASHBOARD" ? "active" : ""}" data-sec="DASHBOARD">
-            <span class="rail-icon">📊</span><span>Özet</span>
-          </button>
-          <button class="rail-btn ${activeSection === "KONTROL" ? "active" : ""}" data-sec="KONTROL">
-            <span class="rail-icon">🔎</span><span>Kontrol</span>
-            <span class="rail-badge hot" id="badge-KONTROL">${counts.KONTROL || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "EKSIK" ? "active" : ""}" data-sec="EKSIK">
-            <span class="rail-icon">⚠️</span><span>Eksikler</span>
-            <span class="rail-badge warn" id="badge-EKSIK">${counts.EKSIK || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "BEKLIYOR" ? "active" : ""}" data-sec="BEKLIYOR">
-            <span class="rail-icon">⏳</span><span>Bekleyen</span>
-            <span class="rail-badge" id="badge-BEKLIYOR">${counts.BEKLIYOR || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "ONAYLANDI" ? "active" : ""}" data-sec="ONAYLANDI">
-            <span class="rail-icon">✅</span><span>Onaylı</span>
-            <span class="rail-badge ok" id="badge-ONAYLANDI">${counts.ONAYLANDI || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "RET" ? "active" : ""}" data-sec="RET">
-            <span class="rail-icon">🗑️</span><span>Ret</span>
-            <span class="rail-badge" id="badge-RET">${counts.RET || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "ALL" ? "active" : ""}" data-sec="ALL">
-            <span class="rail-icon">📋</span><span>Tümü</span>
-            <span class="rail-badge" id="badge-ALL">${counts.ALL || 0}</span>
-          </button>
-          <button class="rail-btn ${activeSection === "MANAGEMENT" ? "active" : ""}" data-sec="MANAGEMENT">
-            <span class="rail-icon">⚙️</span><span>Yönetim</span>
-          </button>
-        </nav>
-        <div class="rail-footer">
-          <button class="rail-btn" id="rail-password" title="Şifre Değiştir">
-            <span class="rail-icon">🔑</span><span>Şifre</span>
-          </button>
-          <button class="rail-btn" id="rail-refresh" title="Listeyi Yenile">
-            <span class="rail-icon">🔄</span><span>Yenile</span>
-          </button>
-          <button class="rail-btn" id="rail-logout" style="color:#f87171;" title="Çıkış Yap">
-            <span class="rail-icon">🚪</span><span>Çıkış</span>
-          </button>
+      <header class="admin-header">
+        <div class="admin-header-top">
+          <div class="portal-brand" id="rail-home" style="cursor:pointer;" title="Genel Özet">
+            <img src="./icon.svg" alt="Logo" class="portal-logo" />
+            <div style="min-width:0;">
+              <div class="portal-school-name">${esc(school.name)}</div>
+              <div class="admin-school-sub">${esc(school.code)} • ${esc(currentUser.full_name)}</div>
+            </div>
+          </div>
+          <div class="portal-actions">
+            <button type="button" id="btn-auto-verify" class="btn btn-primary btn-sm" title="Bekleyen PDF dekontları 4 kurala göre otomatik tara">
+              <span>🤖</span><span class="admin-btn-label"> Otomatik Kontrol</span>
+            </button>
+            <button type="button" class="btn btn-outline btn-sm portal-icon-btn" id="rail-password" title="Şifre Değiştir">🔑</button>
+            <button type="button" class="btn btn-outline btn-sm portal-icon-btn" id="rail-refresh" title="Listeyi Yenile">🔄</button>
+            <button type="button" class="btn btn-danger btn-sm" id="rail-logout">Çıkış</button>
+          </div>
         </div>
-      </aside>
-
-      <div class="admin-main">
-        <header class="topbar">
-          <div class="topbar-left">
-            <div class="topbar-title">${esc(school.name)}</div>
-            <span class="badge badge-role">${esc(school.code)}</span>
-            <button type="button" id="btn-toggle-open" class="status-toggle-pill ${school.submission_open ? "open" : "closed"}" title="Dekont yüklemeyi aç/kapat">
-              ${school.submission_open ? "🟢 Yükleme AÇIK" : "🔴 Yükleme KAPALI"}
-            </button>
+        <div class="admin-status-strip">
+          <button type="button" id="btn-toggle-open" class="status-toggle-pill ${school.submission_open ? "open" : "closed"}" title="Dekont yüklemeyi aç/kapat">
+            ${school.submission_open ? "🟢 Yükleme AÇIK" : "🔴 Yükleme KAPALI"}
+          </button>
+          ${
+            school.drive_connected
+              ? `<button type="button" class="admin-pill ok" id="topbar-drive-pill" title="Bağlı: ${esc(school.drive_email)}">☁️ Drive Bağlı</button>`
+              : `<button type="button" class="admin-pill warn" id="topbar-drive-pill" title="Google Drive bağlamak için tıklayın">☁️ Drive Bağla</button>`
+          }
+          <select id="topbar-period-select" class="admin-period-select" title="Çalışılan Dönem / Arşiv Seçimi">
             ${
-              school.drive_connected
-                ? `<span class="badge badge-ONAYLANDI" style="cursor:pointer;" id="topbar-drive-pill" title="Bağlı: ${esc(school.drive_email)}">☁️ Drive Bağlı</span>`
-                : `<span class="badge badge-BEKLIYOR" style="cursor:pointer;" id="topbar-drive-pill" title="Google Drive bağlamak için tıklayın">☁️ Drive Bağla</span>`
+              periodsList.length
+                ? periodsList
+                    .map(
+                      (p) =>
+                        `<option value="${p.id}" ${String(selectedPeriodId) === String(p.id) ? "selected" : ""}>📂 ${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`
+                    )
+                    .join("") + `<option value="ALL" ${selectedPeriodId === "ALL" ? "selected" : ""}>🗂️ Tüm Dönemler</option>`
+                : `<option value="">📂 Dönem yükleniyor...</option>`
             }
-          </div>
-          <div class="topbar-right">
-            <button type="button" id="btn-auto-verify" class="btn btn-primary btn-sm" title="Bekleyen PDF dekontları Alıcı, Gönderici, Tutar ve Dönem kurallarıyla otomatik tara">
-              🤖 Otomatik Kontrol
-            </button>
-            <span style="font-size:12.5px; color:var(--text-muted);">👤 <strong>${esc(currentUser.full_name)}</strong></span>
-          </div>
-        </header>
+          </select>
+          <span class="admin-role-tag">🏛️ İdare Paneli</span>
+        </div>
+      </header>
 
-        <div id="admin-content" style="flex:1; min-height:0; display:flex; flex-direction:column;"></div>
-      </div>
+      <nav class="admin-nav-bar" aria-label="İdare Menü">
+        <button class="admin-tab ${activeSection === "DASHBOARD" ? "active" : ""}" data-sec="DASHBOARD">
+          <span>📊</span><span>Özet</span>
+        </button>
+        <button class="admin-tab ${activeSection === "KONTROL" ? "active" : ""}" data-sec="KONTROL">
+          <span>🔎</span><span>Kontrol</span>
+          <span class="tab-badge hot" id="badge-KONTROL">${counts.KONTROL || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "EKSIK" ? "active" : ""}" data-sec="EKSIK">
+          <span>⚠️</span><span>Eksikler</span>
+          <span class="tab-badge warn" id="badge-EKSIK">${counts.EKSIK || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "BEKLIYOR" ? "active" : ""}" data-sec="BEKLIYOR">
+          <span>⏳</span><span>Bekleyen</span>
+          <span class="tab-badge" id="badge-BEKLIYOR">${counts.BEKLIYOR || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "ONAYLANDI" ? "active" : ""}" data-sec="ONAYLANDI">
+          <span>✅</span><span>Onaylı</span>
+          <span class="tab-badge ok" id="badge-ONAYLANDI">${counts.ONAYLANDI || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "RET" ? "active" : ""}" data-sec="RET">
+          <span>🗑️</span><span>Ret</span>
+          <span class="tab-badge" id="badge-RET">${counts.RET || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "ALL" ? "active" : ""}" data-sec="ALL">
+          <span>📋</span><span>Tümü</span>
+          <span class="tab-badge" id="badge-ALL">${counts.ALL || 0}</span>
+        </button>
+        <button class="admin-tab ${activeSection === "MANAGEMENT" ? "active" : ""}" data-sec="MANAGEMENT">
+          <span>⚙️</span><span>Yönetim</span>
+        </button>
+      </nav>
+
+      <div id="admin-content" class="admin-content"></div>
     </div>
   `;
 
@@ -483,6 +499,13 @@ function renderAdminShell() {
   appRoot.querySelector("#topbar-drive-pill")?.addEventListener("click", () => {
     pendingMgmtTab = "drive";
     switchSection("MANAGEMENT");
+  });
+  appRoot.querySelector("#topbar-period-select")?.addEventListener("change", (e) => {
+    const val = e.target.value;
+    selectedPeriodId = val === "ALL" ? "ALL" : Number(val);
+    selectedMonth = "ALL";
+    clearCaches();
+    loadActiveSection();
   });
 
   appRoot.querySelector("#btn-toggle-open").onclick = async () => {
@@ -532,6 +555,7 @@ function openAutoVerifyModal() {
         body: JSON.stringify({
           dry_run: dryRun,
           month: selectedMonth,
+          period_id: selectedPeriodId || activePeriodId,
           include_missing: includeMissing,
           pay_day_start: dayStart,
           pay_day_end: dayEnd,
@@ -695,24 +719,55 @@ function switchSection(sec) {
   loadActiveSection();
 }
 
+function syncPeriodSelectorUI() {
+  const sel = document.getElementById("topbar-period-select");
+  if (!sel || !periodsList.length) return;
+  sel.innerHTML =
+    periodsList
+      .map(
+        (p) =>
+          `<option value="${p.id}" ${String(selectedPeriodId) === String(p.id) ? "selected" : ""}>📂 ${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`
+      )
+      .join("") + `<option value="ALL" ${selectedPeriodId === "ALL" ? "selected" : ""}>🗂️ Tüm Dönemler</option>`;
+}
+
+function applyPeriodsPayload(d) {
+  if (Array.isArray(d?.periods) && d.periods.length) {
+    periodsList = d.periods;
+    activePeriodId = d.active_period_id || periodsList.find((p) => p.is_active)?.id || periodsList[0].id;
+    if (selectedPeriodId === null) selectedPeriodId = d.selected_period_id || activePeriodId;
+    syncPeriodSelectorUI();
+  }
+}
+
 async function loadActiveSection() {
   const content = document.getElementById("admin-content");
   if (!content) return;
   activeReviewCtrl = null;
 
-  if (activeSection === "DASHBOARD") {
-    // Also fetch counts in parallel so rail badges stay fresh
-    apiFetch(`/api/v1/records/?month=${encodeURIComponent(selectedMonth)}`)
-      .then((d) => {
-        updateRailBadges(d.counts);
-        filters = d.filters || filters;
-      })
-      .catch(() => {});
+  const pQs = selectedPeriodId ? `&period_id=${encodeURIComponent(selectedPeriodId)}` : "";
 
+  if (activeSection === "DASHBOARD") {
+    // Fetch counts & periods first if periods not loaded yet
+    try {
+      const d = await apiFetch(`/api/v1/records/?month=${encodeURIComponent(selectedMonth)}${pQs}`);
+      updateRailBadges(d.counts);
+      filters = d.filters || filters;
+      applyPeriodsPayload(d);
+    } catch (_) {}
+
+    const activeP = periodsList.find((p) => String(p.id) === String(selectedPeriodId));
     await renderDashboard(content, {
       selectedMonth,
+      selectedPeriodId: selectedPeriodId || activePeriodId,
+      selectedPeriod: activeP || null,
       months: filters.months,
       onNavigateStatus: (st) => switchSection(st),
+      onOpenManagement: (tab) => {
+        pendingMgmtTab = tab || "excel";
+        switchSection("MANAGEMENT");
+      },
+      onAutoVerify: openAutoVerifyModal,
       onMonthChange: (m) => {
         selectedMonth = m;
         loadActiveSection();
@@ -727,6 +782,9 @@ async function loadActiveSection() {
     await renderManagement(content, {
       user: currentUser,
       months: filters.months,
+      periods: periodsList,
+      activePeriodId,
+      selectedPeriodId: selectedPeriodId || activePeriodId,
       initialTab: startTab,
       onSchoolUpdated: (newSchool) => {
         currentUser.school = { ...currentUser.school, ...newSchool };
@@ -737,16 +795,29 @@ async function loadActiveSection() {
         }
         const dp = document.getElementById("topbar-drive-pill");
         if (dp && typeof newSchool.drive_connected === "boolean") {
-          dp.className = `badge ${newSchool.drive_connected ? "badge-ONAYLANDI" : "badge-BEKLIYOR"}`;
+          dp.className = `admin-pill ${newSchool.drive_connected ? "ok" : "warn"}`;
           dp.textContent = newSchool.drive_connected ? "☁️ Drive Bağlı" : "☁️ Drive Bağla";
         }
       },
+      onPeriodChanged: async (newPid) => {
+        selectedPeriodId = newPid;
+        selectedMonth = "ALL";
+        clearCaches();
+        try {
+          const d = await apiFetch(`/api/v1/records/?period_id=${encodeURIComponent(newPid)}`);
+          updateRailBadges(d.counts);
+          filters = d.filters || filters;
+          applyPeriodsPayload(d);
+        } catch (_) {}
+      },
       onDataChanged: () => {
         clearCaches();
-        apiFetch(`/api/v1/records/?month=${encodeURIComponent(selectedMonth)}`)
+        const curPQs = selectedPeriodId ? `&period_id=${encodeURIComponent(selectedPeriodId)}` : "";
+        apiFetch(`/api/v1/records/?month=${encodeURIComponent(selectedMonth)}${curPQs}`)
           .then((d) => {
             updateRailBadges(d.counts);
             filters = d.filters || filters;
+            applyPeriodsPayload(d);
           })
           .catch(() => {});
       },
@@ -760,14 +831,17 @@ async function loadActiveSection() {
     const params = new URLSearchParams();
     if (activeSection !== "ALL") params.set("status", activeSection);
     if (selectedMonth !== "ALL") params.set("month", selectedMonth);
+    if (selectedPeriodId) params.set("period_id", String(selectedPeriodId));
     const data = await apiFetch(`/api/v1/records/?${params.toString()}`);
     updateRailBadges(data.counts);
     filters = data.filters || filters;
+    applyPeriodsPayload(data);
 
     activeReviewCtrl = createReviewController({
       user: currentUser,
       statusFilter: activeSection,
       selectedMonth,
+      selectedPeriodId: selectedPeriodId || activePeriodId,
       records: data.records || [],
       filters,
       onCountsUpdated: (c) => updateRailBadges(c),

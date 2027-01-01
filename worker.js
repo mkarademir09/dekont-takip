@@ -401,7 +401,146 @@ async function ensureSchoolFolders(env, school) {
     `UPDATE schools SET drive_root_folder_id=?, drive_pending_folder_id=?, drive_approved_folder_id=?, drive_missing_folder_id=?, drive_rejected_folder_id=? WHERE id=?`
   ).bind(rootId, pendingId, approvedId, missingId, rejectedId, school.id).run();
 
-  return { root: rootId, pending: pendingId, approved: approvedId, missing: missingId, rejected: rejectedId };
+  return { schoolRoot: rootId, root: rootId, pending: pendingId, approved: approvedId, missing: missingId, rejected: rejectedId, sources: rootId };
+}
+
+const TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+const TR_MONTHS_UPPER = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
+
+function buildDefaultPeriodName(year, monthNum) {
+  const idx = Math.max(1, Math.min(12, Number(monthNum) || 1)) - 1;
+  const mm = String(idx + 1).padStart(2, "0");
+  return `${Number(year) || new Date().getFullYear()}-${mm}-${TR_MONTHS_UPPER[idx]} DEKONTLARI`;
+}
+
+function shortPeriodLabel(periodName) {
+  return String(periodName || "")
+    .replace(/\s+DEKONTLARI$/i, "")
+    .trim();
+}
+
+function guessMonthNumFromLabel(label) {
+  const norm = trNormKey(label);
+  for (let i = 0; i < TR_MONTHS.length; i++) {
+    if (norm.includes(trNormKey(TR_MONTHS[i]))) return i + 1;
+  }
+  return new Date().getMonth() + 1;
+}
+
+function serializePeriod(p, countsMap = null) {
+  const fUrl = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : "");
+  return {
+    id: p.id,
+    school_id: p.school_id,
+    name: p.name,
+    year: Number(p.year || 2026),
+    month_num: Number(p.month_num || 1),
+    month_label: p.month_label || "",
+    is_active: Boolean(p.is_active),
+    is_archived: Boolean(p.is_archived),
+    records_count: countsMap ? Number(countsMap.get(p.id) || 0) : undefined,
+    drive_folder_id: p.drive_folder_id || "",
+    drive_folder_url: fUrl(p.drive_folder_id),
+    sheet_url: p.drive_sheet_file_id ? `https://docs.google.com/spreadsheets/d/${p.drive_sheet_file_id}/edit` : "",
+    folders: {
+      root: { id: p.drive_folder_id || "", url: fUrl(p.drive_folder_id) },
+      pending: { id: p.drive_pending_folder_id || "", url: fUrl(p.drive_pending_folder_id) },
+      approved: { id: p.drive_approved_folder_id || "", url: fUrl(p.drive_approved_folder_id) },
+      missing: { id: p.drive_missing_folder_id || "", url: fUrl(p.drive_missing_folder_id) },
+      rejected: { id: p.drive_rejected_folder_id || "", url: fUrl(p.drive_rejected_folder_id) },
+      sources: { id: p.drive_sources_folder_id || "", url: fUrl(p.drive_sources_folder_id) },
+    },
+    created_at: p.created_at,
+  };
+}
+
+async function ensureSchoolPeriods(env, school) {
+  let periods = (await env.DB.prepare("SELECT * FROM periods WHERE school_id=? ORDER BY is_active DESC, id DESC").bind(school.id).all()).results || [];
+  if (periods.length === 0) {
+    let monthLabel = (school.active_month || "").trim();
+    if (!monthLabel) {
+      const topM = await env.DB.prepare("SELECT month, COUNT(*) as c FROM receipt_records WHERE school_id=? GROUP BY month ORDER BY c DESC LIMIT 1").bind(school.id).first();
+      monthLabel = (topM?.month || TR_MONTHS[new Date().getMonth()]).trim();
+    }
+    const mNum = guessMonthNumFromLabel(monthLabel);
+    const nowYear = new Date().getFullYear();
+    const yr = mNum === 12 && new Date().getMonth() === 0 ? nowYear - 1 : nowYear;
+    const pName = buildDefaultPeriodName(yr, mNum);
+    const ins = await env.DB.prepare(
+      `INSERT INTO periods (school_id, name, year, month_num, month_label, is_active, is_archived, drive_folder_id, drive_pending_folder_id, drive_approved_folder_id, drive_missing_folder_id, drive_rejected_folder_id, drive_sources_folder_id, drive_sheet_file_id)
+       VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, '', ?)`
+    ).bind(
+      school.id, pName, yr, mNum, monthLabel,
+      school.drive_root_folder_id || "",
+      school.drive_pending_folder_id || "",
+      school.drive_approved_folder_id || "",
+      school.drive_missing_folder_id || "",
+      school.drive_rejected_folder_id || "",
+      school.drive_sheet_file_id || ""
+    ).run();
+    const pid = ins.meta.last_row_id;
+    await env.DB.prepare("UPDATE receipt_records SET period_id=? WHERE school_id=? AND period_id IS NULL").bind(pid, school.id).run();
+    periods = (await env.DB.prepare("SELECT * FROM periods WHERE school_id=? ORDER BY is_active DESC, id DESC").bind(school.id).all()).results || [];
+  } else {
+    const activeP = periods.find((p) => p.is_active) || periods[0];
+    if (activeP) {
+      await env.DB.prepare("UPDATE receipt_records SET period_id=? WHERE school_id=? AND period_id IS NULL").bind(activeP.id, school.id).run();
+    }
+  }
+  const activePeriod = periods.find((p) => p.is_active) || periods[0];
+  return { periods, activePeriod };
+}
+
+async function ensurePeriodFolders(env, school, period) {
+  const token = await getValidDriveToken(env, school);
+  const schoolRootId = school.drive_root_folder_id || (await findOrCreateFolder(token, `Dekont Takip Pro - ${school.code}`));
+  if (!school.drive_root_folder_id) {
+    await env.DB.prepare("UPDATE schools SET drive_root_folder_id=? WHERE id=?").bind(schoolRootId, school.id).run();
+    school.drive_root_folder_id = schoolRootId;
+  }
+
+  const periodFolderId = period.drive_folder_id || (await findOrCreateFolder(token, period.name, schoolRootId));
+  const pendingId = period.drive_pending_folder_id || (await findOrCreateFolder(token, "1 - Kontrol Edilenler", periodFolderId));
+  const approvedId = period.drive_approved_folder_id || (await findOrCreateFolder(token, "2 - Onaylananlar", periodFolderId));
+  const missingId = period.drive_missing_folder_id || (await findOrCreateFolder(token, "3 - Eksikler", periodFolderId));
+  const rejectedId = period.drive_rejected_folder_id || (await findOrCreateFolder(token, "4 - Ret Edilenler", periodFolderId));
+  const sourcesId = period.drive_sources_folder_id || (await findOrCreateFolder(token, "5 - Yüklenen Veri Kaynakları", periodFolderId));
+
+  await env.DB.prepare(
+    `UPDATE periods SET drive_folder_id=?, drive_pending_folder_id=?, drive_approved_folder_id=?, drive_missing_folder_id=?, drive_rejected_folder_id=?, drive_sources_folder_id=? WHERE id=?`
+  ).bind(periodFolderId, pendingId, approvedId, missingId, rejectedId, sourcesId, period.id).run();
+
+  period.drive_folder_id = periodFolderId;
+  period.drive_pending_folder_id = pendingId;
+  period.drive_approved_folder_id = approvedId;
+  period.drive_missing_folder_id = missingId;
+  period.drive_rejected_folder_id = rejectedId;
+  period.drive_sources_folder_id = sourcesId;
+
+  return { schoolRoot: schoolRootId, root: periodFolderId, pending: pendingId, approved: approvedId, missing: missingId, rejected: rejectedId, sources: sourcesId };
+}
+
+async function resolveFoldersForRecord(env, school, rec) {
+  if (rec?.period_id) {
+    const p = await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(rec.period_id, school.id).first();
+    if (p) return await ensurePeriodFolders(env, school, p);
+  }
+  const { activePeriod } = await ensureSchoolPeriods(env, school);
+  if (activePeriod) return await ensurePeriodFolders(env, school, activePeriod);
+  return await ensureSchoolFolders(env, school);
+}
+
+function resolveEffectivePeriodId(rawParam, user, periods, activePeriod) {
+  // Businesses (ISLETME) are STRICTLY restricted to the active period only!
+  if (user.role === "ISLETME") {
+    return activePeriod ? activePeriod.id : null;
+  }
+  if (rawParam === "ALL") return "ALL";
+  if (rawParam && /^\d+$/.test(String(rawParam))) {
+    const num = Number(rawParam);
+    if (periods.some((p) => p.id === num)) return num;
+  }
+  return activePeriod ? activePeriod.id : "ALL";
 }
 
 async function uploadToDrive(env, school, folderId, filename, mimeType, arrayBuffer) {
@@ -497,6 +636,35 @@ async function ensureSchemaUpgrades(env) {
     ).run();
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_push_sub_school_user ON push_subscriptions(school_id, user_id)").run();
   } catch {}
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS periods (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        school_id INTEGER NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        year INTEGER NOT NULL DEFAULT 2026,
+        month_num INTEGER NOT NULL DEFAULT 12,
+        month_label TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        is_archived INTEGER NOT NULL DEFAULT 0,
+        drive_folder_id TEXT NOT NULL DEFAULT '',
+        drive_pending_folder_id TEXT NOT NULL DEFAULT '',
+        drive_approved_folder_id TEXT NOT NULL DEFAULT '',
+        drive_missing_folder_id TEXT NOT NULL DEFAULT '',
+        drive_rejected_folder_id TEXT NOT NULL DEFAULT '',
+        drive_sources_folder_id TEXT NOT NULL DEFAULT '',
+        drive_sheet_file_id TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`
+    ).run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_periods_school ON periods(school_id, is_active, created_at)").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN period_id INTEGER").run();
+  } catch {}
+  try {
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_records_school_period ON receipt_records(school_id, period_id)").run();
+  } catch {}
   _schemaChecked = true;
 }
 
@@ -541,13 +709,17 @@ async function createNotificationsForRecord(env, schoolId, rec, title, message, 
   return { total_devices: 0, delivered: 0, failed: 0 };
 }
 
-async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info", monthFilter = "ALL") {
+async function broadcastSchoolNotification(env, schoolId, targetRole, title, message, kind = "info", monthFilter = "ALL", periodId = null) {
   let users = [];
   let unsubmittedRecordsCount = 0;
 
   if (targetRole === "UNSUBMITTED_ALL" || targetRole === "UNSUBMITTED_ISLETME" || targetRole === "UNSUBMITTED_OGRETMEN") {
     let recSql = "SELECT business_name, teacher_name FROM receipt_records WHERE school_id=? AND status IN ('BEKLIYOR','EKSIK','RET')";
     const recBinds = [schoolId];
+    if (periodId && periodId !== "ALL") {
+      recSql += " AND period_id=?";
+      recBinds.push(Number(periodId));
+    }
     if (monthFilter && monthFilter !== "ALL") {
       recSql += " AND month=?";
       recBinds.push(monthFilter);
@@ -610,15 +782,26 @@ async function deleteDriveFile(env, school, driveFileId) {
   } catch {}
 }
 
-async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
+async function syncSummarySheetToDrive(env, school, monthFilter = "ALL", periodId = null) {
   if (!school.drive_connected) {
     throw new Error("Google Drive bağlı değil. Önce Yönetim → Google Drive sekmesinden bağlayın.");
   }
-  const folders = await ensureSchoolFolders(env, school);
+  const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+  const targetPeriod = (periodId && periodId !== "ALL")
+    ? (periods.find((p) => p.id === Number(periodId)) || activePeriod)
+    : activePeriod;
+
+  const folders = targetPeriod
+    ? await ensurePeriodFolders(env, school, targetPeriod)
+    : await ensureSchoolFolders(env, school);
   const token = await getValidDriveToken(env, school);
 
   let sql = "SELECT * FROM receipt_records WHERE school_id=?";
   const binds = [school.id];
+  if (targetPeriod) {
+    sql += " AND period_id=?";
+    binds.push(targetPeriod.id);
+  }
   if (monthFilter && monthFilter !== "ALL") {
     sql += " AND month=?";
     binds.push(monthFilter);
@@ -632,7 +815,7 @@ async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
   }
 
   const stLabels = { BEKLIYOR: "Bekliyor", KONTROL: "Kontrol Ediliyor", EKSIK: "Eksik", ONAYLANDI: "Onaylandı", RET: "Ret Edildi" };
-  const csvRows = [["İŞLETME ADI", "Öğrenci ADI", "AY", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı", "Son İşlem Yapan", "İD"]];
+  const csvRows = [["İŞLETME ADI", "Öğrenci ADI", "MAAŞ AYI", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı", "Son İşlem Yapan", "Dönem", "İD"]];
   for (const r of recs) {
     csvRows.push([
       r.business_name,
@@ -644,14 +827,17 @@ async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
       r.admin_note || "",
       String(cntMap.get(r.id) || 0),
       r.reviewed_by || "",
+      targetPeriod ? targetPeriod.name : "",
       r.external_id || "",
     ]);
   }
   const csvContent = "\uFEFF" + csvRows.map((row) => row.map((v) => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
   const csvBytes = enc.encode(csvContent);
 
-  const sheetTitle = `Dekont Sonuç Tablosu - ${school.code}`;
-  let sheetId = school.drive_sheet_file_id || "";
+  const sheetTitle = targetPeriod
+    ? `Dekont Sonuç Tablosu - ${shortPeriodLabel(targetPeriod.name)} - ${school.code}`
+    : `Dekont Sonuç Tablosu - ${school.code}`;
+  let sheetId = (targetPeriod ? targetPeriod.drive_sheet_file_id : school.drive_sheet_file_id) || "";
 
   // Try updating existing Google Sheet in-place so link never changes
   if (sheetId) {
@@ -669,13 +855,14 @@ async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
         file_id: d.id,
         url: d.webViewLink || `https://docs.google.com/spreadsheets/d/${d.id}/edit`,
         row_count: recs.length,
+        period_name: targetPeriod?.name || "",
+        sheet_title: sheetTitle,
       };
     }
-    // If deleted in Drive by user, recreate fresh below
     sheetId = "";
   }
 
-  // Create new Google Sheet inside school's Dekont Takip Pro root folder (right next to the 4 folders!)
+  // Create new Google Sheet directly inside the Period folder (right next to the 5 folders!)
   const boundary = "===dekont_sheet_boundary===";
   const meta = JSON.stringify({
     name: sheetTitle,
@@ -699,11 +886,16 @@ async function syncSummarySheetToDrive(env, school, monthFilter = "ALL") {
   });
   if (!createR.ok) throw new Error(`Drive sonuç tablosu oluşturulamadı (${createR.status}): ${await createR.text()}`);
   const created = await createR.json();
+  if (targetPeriod) {
+    await env.DB.prepare("UPDATE periods SET drive_sheet_file_id=? WHERE id=?").bind(created.id, targetPeriod.id).run();
+  }
   await env.DB.prepare("UPDATE schools SET drive_sheet_file_id=? WHERE id=?").bind(created.id, school.id).run();
   return {
     file_id: created.id,
     url: created.webViewLink || `https://docs.google.com/spreadsheets/d/${created.id}/edit`,
     row_count: recs.length,
+    period_name: targetPeriod?.name || "",
+    sheet_title: sheetTitle,
   };
 }
 
@@ -745,11 +937,12 @@ async function authenticate(request, env) {
   }
 }
 
-async function computeCounts(env, user, month = null) {
+async function computeCounts(env, user, month = null, periodId = null) {
   let sql = "SELECT status, COUNT(*) as cnt FROM receipt_records WHERE school_id=?";
   const binds = [user.school_id];
   if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
   else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
+  if (periodId && periodId !== "ALL") { sql += " AND period_id=?"; binds.push(Number(periodId)); }
   if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
   sql += " GROUP BY status";
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
@@ -951,24 +1144,155 @@ export default {
         return jsonResp({ status: "ok", message: "Şifreniz başarıyla güncellendi.", user: serializeUser(updatedUser, school) }, 200, request, env);
       }
 
+      // ----- PERIODS ROUTES -----
+      if ((path === "/api/v1/periods" || path === "/api/v1/periods/") && method === "GET") {
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const cntRows = (await env.DB.prepare("SELECT period_id, COUNT(*) as c FROM receipt_records WHERE school_id=? GROUP BY period_id").bind(school.id).all()).results || [];
+        const cntMap = new Map(cntRows.map((r) => [Number(r.period_id), Number(r.c)]));
+        // Businesses ONLY see the active period
+        const visible = user.role === "ISLETME" ? (activePeriod ? [activePeriod] : []) : periods;
+        return jsonResp({
+          active_period_id: activePeriod?.id || null,
+          periods: visible.map((p) => serializePeriod(p, cntMap)),
+        }, 200, request, env);
+      }
+
+      if ((path === "/api/v1/periods" || path === "/api/v1/periods/") && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const year = Number(b.year) || new Date().getFullYear();
+        const monthNum = Math.max(1, Math.min(12, Number(b.month_num) || (new Date().getMonth() + 1)));
+        const monthLabel = String(b.month_label || TR_MONTHS[monthNum - 1]).trim();
+        const name = String(b.name || buildDefaultPeriodName(year, monthNum)).trim();
+        if (!name) return jsonResp({ detail: "Dönem adı zorunludur." }, 400, request, env);
+
+        await ensureSchoolPeriods(env, school);
+        const setActive = b.set_active !== false;
+        if (setActive) {
+          await env.DB.prepare("UPDATE periods SET is_active=0, is_archived=1 WHERE school_id=?").bind(school.id).run();
+        }
+        const ins = await env.DB.prepare(
+          `INSERT INTO periods (school_id, name, year, month_num, month_label, is_active, is_archived)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).bind(school.id, name, year, monthNum, monthLabel, setActive ? 1 : 0, setActive ? 0 : 1).run();
+        const newPeriodId = ins.meta.last_row_id;
+        let newPeriod = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(newPeriodId).first();
+
+        if (setActive) {
+          await env.DB.prepare("UPDATE schools SET active_month=?, submission_open=1 WHERE id=?").bind(monthLabel, school.id).run();
+          school.active_month = monthLabel;
+          school.submission_open = 1;
+        }
+
+        let driveError = "";
+        if (school.drive_connected) {
+          try {
+            await ensurePeriodFolders(env, school, newPeriod);
+            newPeriod = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(newPeriodId).first();
+          } catch (de) {
+            driveError = de?.message || "Drive klasörleri oluşturulamadı";
+          }
+        }
+
+        // Optional: copy students from a previous period into this new period
+        let copiedCount = 0;
+        if (b.copy_from_period_id) {
+          const srcPid = Number(b.copy_from_period_id);
+          const srcRecs = (await env.DB.prepare(
+            "SELECT business_name, student_name, expected_amount, teacher_name, business_phone, teacher_phone FROM receipt_records WHERE school_id=? AND period_id=? ORDER BY id DESC"
+          ).bind(school.id, srcPid).all()).results || [];
+          const seen = new Set();
+          const stmts = [];
+          const overrideAmt = b.new_amount_override !== undefined && b.new_amount_override !== null && String(b.new_amount_override).trim() !== ""
+            ? Number(b.new_amount_override)
+            : null;
+          for (const r of srcRecs) {
+            const k = `${trNormKey(r.business_name)}|${trNormKey(r.student_name)}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            const amt = overrideAmt !== null && !isNaN(overrideAmt) && overrideAmt > 0 ? overrideAmt : Number(r.expected_amount || 0);
+            const extId = `${r.student_name} - ${monthLabel} - ₺${amt.toFixed(2)} - ${r.business_name}`;
+            stmts.push(
+              env.DB.prepare(
+                "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?)"
+              ).bind(school.id, newPeriodId, r.business_name, r.student_name, monthLabel, amt, r.teacher_name || "", r.business_phone || "", r.teacher_phone || "", extId)
+            );
+            copiedCount++;
+          }
+          for (let i = 0; i < stmts.length; i += 50) {
+            await env.DB.batch(stmts.slice(i, i + 50));
+          }
+        }
+
+        if (b.notify_all) {
+          try {
+            await broadcastSchoolNotification(
+              env, school.id, "ALL",
+              `📅 Yeni Dönem Başladı: ${name}`,
+              `${school.name} için ${name} dönemi açıldı. Lütfen dekontlarınızı yükleyin.`,
+              "info", "ALL", newPeriodId
+            );
+          } catch {}
+        }
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'NEW_PERIOD', ?)")
+          .bind(school.id, user.full_name, user.role, `Yeni dönem açıldı: ${name}${copiedCount ? ` (${copiedCount} öğrenci kopyalandı)` : ""}`).run();
+
+        return jsonResp({
+          status: "ok",
+          period: serializePeriod(newPeriod),
+          copied_count: copiedCount,
+          drive_error: driveError,
+          school: serializeSchool(school),
+        }, 200, request, env);
+      }
+
+      const activatePeriodMatch = path.match(/^\/api\/v1\/periods\/(\d+)\/activate$/);
+      if (activatePeriodMatch && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const pid = Number(activatePeriodMatch[1]);
+        const target = await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(pid, school.id).first();
+        if (!target) return jsonResp({ detail: "Dönem bulunamadı." }, 404, request, env);
+        await env.DB.prepare("UPDATE periods SET is_active=0, is_archived=1 WHERE school_id=?").bind(school.id).run();
+        await env.DB.prepare("UPDATE periods SET is_active=1, is_archived=0 WHERE id=?").bind(pid).run();
+        if (target.month_label) {
+          await env.DB.prepare("UPDATE schools SET active_month=? WHERE id=?").bind(target.month_label, school.id).run();
+          school.active_month = target.month_label;
+        }
+        const updated = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(pid).first();
+        return jsonResp({ status: "ok", period: serializePeriod(updated), school: serializeSchool(school) }, 200, request, env);
+      }
+
       // ----- DRIVE ROUTES -----
       if (path === "/api/v1/drive/status" && method === "GET") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const fUrl = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : "");
         const cnt = await env.DB.prepare("SELECT COUNT(*) as c FROM receipt_files WHERE school_id=? AND storage_backend='gdrive'").bind(school.id).first();
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const reqPid = url.searchParams.get("period_id");
+        const viewPeriod = (reqPid && /^\d+$/.test(reqPid))
+          ? (periods.find((p) => p.id === Number(reqPid)) || activePeriod)
+          : activePeriod;
+        const pFolders = viewPeriod ? serializePeriod(viewPeriod).folders : null;
         return jsonResp({
           oauth_configured: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
           connected: Boolean(school.drive_connected),
           email: school.drive_email || "",
           local_files_count: 0,
           drive_files_count: Number(cnt?.c || 0),
-          sheet_url: school.drive_sheet_file_id ? `https://docs.google.com/spreadsheets/d/${school.drive_sheet_file_id}/edit` : "",
+          school_root_url: fUrl(school.drive_root_folder_id),
+          active_period: viewPeriod ? serializePeriod(viewPeriod) : null,
+          periods: periods.map((p) => serializePeriod(p)),
+          sheet_url: viewPeriod?.drive_sheet_file_id
+            ? `https://docs.google.com/spreadsheets/d/${viewPeriod.drive_sheet_file_id}/edit`
+            : (school.drive_sheet_file_id ? `https://docs.google.com/spreadsheets/d/${school.drive_sheet_file_id}/edit` : ""),
           folders: {
-            root: { id: school.drive_root_folder_id, url: fUrl(school.drive_root_folder_id) },
-            pending: { id: school.drive_pending_folder_id, url: fUrl(school.drive_pending_folder_id) },
-            approved: { id: school.drive_approved_folder_id, url: fUrl(school.drive_approved_folder_id) },
-            missing: { id: school.drive_missing_folder_id, url: fUrl(school.drive_missing_folder_id) },
-            rejected: { id: school.drive_rejected_folder_id, url: fUrl(school.drive_rejected_folder_id) },
+            root: { id: pFolders?.root?.id || school.drive_root_folder_id, url: pFolders?.root?.url || fUrl(school.drive_root_folder_id) },
+            pending: { id: pFolders?.pending?.id || school.drive_pending_folder_id, url: pFolders?.pending?.url || fUrl(school.drive_pending_folder_id) },
+            approved: { id: pFolders?.approved?.id || school.drive_approved_folder_id, url: pFolders?.approved?.url || fUrl(school.drive_approved_folder_id) },
+            missing: { id: pFolders?.missing?.id || school.drive_missing_folder_id, url: pFolders?.missing?.url || fUrl(school.drive_missing_folder_id) },
+            rejected: { id: pFolders?.rejected?.id || school.drive_rejected_folder_id, url: pFolders?.rejected?.url || fUrl(school.drive_rejected_folder_id) },
+            sources: { id: pFolders?.sources?.id || "", url: pFolders?.sources?.url || "" },
           },
         }, 200, request, env);
       }
@@ -1008,11 +1332,44 @@ export default {
       if (path === "/api/v1/drive/sync-excel" && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         let monthFilter = "ALL";
-        try { const b = await request.json(); if (b?.month) monthFilter = b.month; } catch {}
-        const res = await syncSummarySheetToDrive(env, school, monthFilter);
+        let periodId = null;
+        try {
+          const b = await request.json();
+          if (b?.month) monthFilter = b.month;
+          if (b?.period_id) periodId = b.period_id;
+        } catch {}
+        const res = await syncSummarySheetToDrive(env, school, monthFilter, periodId);
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'SYNC_SHEET', ?)")
-          .bind(school.id, user.full_name, user.role, `Drive sonuç tablosu güncellendi (${res.row_count} kayıt).`).run();
+          .bind(school.id, user.full_name, user.role, `Drive sonuç tablosu güncellendi: ${res.sheet_title || ""} (${res.row_count} kayıt).`).run();
         return jsonResp({ status: "ok", ...res }, 200, request, env);
+      }
+
+      // Upload source Excel/data file into the period's "5 - Yüklenen Veri Kaynakları" folder on Google Drive
+      if (path === "/api/v1/drive/upload-source" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!school.drive_connected) {
+          return jsonResp({ status: "skipped", detail: "Google Drive bağlı değil." }, 200, request, env);
+        }
+        const fd = await request.formData();
+        const file = fd.get("file");
+        const reqPid = fd.get("period_id");
+        if (!file || typeof file.arrayBuffer !== "function") {
+          return jsonResp({ detail: "Dosya bulunamadı." }, 400, request, env);
+        }
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPeriod = (reqPid && /^\d+$/.test(String(reqPid)))
+          ? (periods.find((p) => p.id === Number(reqPid)) || activePeriod)
+          : activePeriod;
+        const folders = await ensurePeriodFolders(env, school, targetPeriod);
+        const buf = await file.arrayBuffer();
+        const nowStr = new Date().toISOString().slice(0, 16).replace("T", "_").replace(":", "-");
+        const origName = (file.name || "veri_kaynagi.xlsx").replace(/[\\/:*?"<>|]/g, "_");
+        const driveName = `${nowStr}_${origName}`;
+        const mime = file.type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        const up = await uploadToDrive(env, school, folders.sources, driveName, mime, buf);
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'UPLOAD_SOURCE', ?)")
+          .bind(school.id, user.full_name, user.role, `Veri kaynağı Drive'a yedeklendi (${targetPeriod.name}): ${driveName}`).run();
+        return jsonResp({ status: "ok", file_id: up.id, link: up.link, filename: driveName, period_name: targetPeriod.name }, 200, request, env);
       }
 
       // ----- NOTIFICATIONS -----
@@ -1035,7 +1392,9 @@ export default {
         const title = String(b.title || "Okul İdaresi Duyurusu").trim();
         const message = String(b.message || "").trim();
         if (!message) return jsonResp({ detail: "Duyuru mesajı boş olamaz." }, 400, request, env);
-        const bRes = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info", b.month || "ALL");
+        const { activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPid = b.period_id || activePeriod?.id || null;
+        const bRes = await broadcastSchoolNotification(env, school.id, b.target_role || "ALL", title, message, "info", b.month || "ALL", targetPid);
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BROADCAST', ?)")
           .bind(school.id, user.full_name, user.role, `${bRes.count} kullanıcıya duyuru gönderildi (${bRes.push.delivered} telefon push): ${title}`).run();
         return jsonResp({
@@ -1095,18 +1454,28 @@ export default {
         const teacher = url.searchParams.get("teacher");
         const business = url.searchParams.get("business");
         const q = (url.searchParams.get("q") || "").trim();
+        const rawPeriodId = url.searchParams.get("period_id");
+
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const effectivePeriodId = resolveEffectivePeriodId(rawPeriodId, user, periods, activePeriod);
+        const selectedPeriodObj = effectivePeriodId !== "ALL" ? periods.find((p) => p.id === Number(effectivePeriodId)) : null;
+        const periodReadOnly = Boolean(selectedPeriodObj && !selectedPeriodObj.is_active && !isAdmin);
 
         let scopeSql = "WHERE school_id=?";
         const scopeBinds = [school.id];
         if (user.role === "OGRETMEN") { scopeSql += " AND teacher_name=?"; scopeBinds.push(user.related_name); }
         else if (user.role === "ISLETME") { scopeSql += " AND business_name=?"; scopeBinds.push(user.related_name); }
+        if (effectivePeriodId && effectivePeriodId !== "ALL") {
+          scopeSql += " AND period_id=?";
+          scopeBinds.push(Number(effectivePeriodId));
+        }
 
         const optRows = (await env.DB.prepare(`SELECT DISTINCT month, teacher_name, business_name FROM receipt_records ${scopeSql}`).bind(...scopeBinds).all()).results || [];
         const months = [...new Set(optRows.map((r) => r.month).filter(Boolean))].sort();
         const teachers = [...new Set(optRows.map((r) => r.teacher_name).filter(Boolean))].sort();
         const businesses = [...new Set(optRows.map((r) => r.business_name).filter(Boolean))].sort();
 
-        const counts = await computeCounts(env, user, month);
+        const counts = await computeCounts(env, user, month, effectivePeriodId);
 
         let fSql = scopeSql;
         const fBinds = [...scopeBinds];
@@ -1125,15 +1494,31 @@ export default {
 
         const recs = (await env.DB.prepare(`SELECT * FROM receipt_records ${fSql} ORDER BY updated_at DESC, student_name ASC`).bind(...fBinds).all()).results || [];
         const records = await attachSummaries(env, recs);
-        return jsonResp({ submission_open: Boolean(school.submission_open), counts, filters: { months, teachers, businesses }, records }, 200, request, env);
+        const visiblePeriods = user.role === "ISLETME" ? (activePeriod ? [activePeriod] : []) : periods;
+        return jsonResp({
+          submission_open: Boolean(school.submission_open) && !periodReadOnly,
+          school_submission_open: Boolean(school.submission_open),
+          period_read_only: periodReadOnly,
+          active_period_id: activePeriod?.id || null,
+          selected_period_id: effectivePeriodId,
+          periods: visiblePeriods.map((p) => serializePeriod(p)),
+          counts,
+          filters: { months, teachers, businesses },
+          records,
+        }, 200, request, env);
       }
 
       if (path === "/api/v1/records/dashboard" && method === "GET") {
         const month = url.searchParams.get("month");
+        const rawPeriodId = url.searchParams.get("period_id");
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const effectivePeriodId = resolveEffectivePeriodId(rawPeriodId, user, periods, activePeriod);
+
         let sql = "SELECT * FROM receipt_records WHERE school_id=?";
         const binds = [school.id];
         if (user.role === "OGRETMEN") { sql += " AND teacher_name=?"; binds.push(user.related_name); }
         else if (user.role === "ISLETME") { sql += " AND business_name=?"; binds.push(user.related_name); }
+        if (effectivePeriodId && effectivePeriodId !== "ALL") { sql += " AND period_id=?"; binds.push(Number(effectivePeriodId)); }
         if (month && month !== "ALL") { sql += " AND month=?"; binds.push(month); }
         const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
 
@@ -1160,6 +1545,8 @@ export default {
         return jsonResp({
           total: recs.length,
           counts,
+          active_period_id: activePeriod?.id || null,
+          selected_period_id: effectivePeriodId,
           completion_rate: recs.length ? Math.round((counts.ONAYLANDI / recs.length) * 1000) / 10 : 0,
           total_amount: Math.round(totalAmount * 100) / 100,
           approved_amount: Math.round(approvedAmount * 100) / 100,
@@ -1169,13 +1556,56 @@ export default {
         }, 200, request, env);
       }
 
+      if (path === "/api/v1/records/bulk-update-amount" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json();
+        const { activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPid = b.period_id && b.period_id !== "ALL" ? Number(b.period_id) : activePeriod?.id;
+        const mode = String(b.mode || "replace"); // replace | fixed | percent
+        const monthFilter = b.month && b.month !== "ALL" ? String(b.month) : null;
+
+        let sql = "SELECT id, expected_amount FROM receipt_records WHERE school_id=?";
+        const binds = [school.id];
+        if (targetPid) { sql += " AND period_id=?"; binds.push(targetPid); }
+        if (monthFilter) { sql += " AND month=?"; binds.push(monthFilter); }
+        const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
+
+        const stmts = [];
+        for (const r of recs) {
+          const cur = Number(r.expected_amount || 0);
+          let next = null;
+          if (mode === "replace") {
+            const oldAmt = Number(b.old_amount);
+            const newAmt = Number(b.new_amount);
+            if (!isNaN(oldAmt) && !isNaN(newAmt) && Math.abs(cur - oldAmt) < 0.02) next = newAmt;
+          } else if (mode === "fixed") {
+            const newAmt = Number(b.new_amount);
+            if (!isNaN(newAmt) && newAmt > 0) next = newAmt;
+          } else if (mode === "percent") {
+            const pct = Number(b.percent);
+            if (!isNaN(pct)) next = Math.round(cur * (1 + pct / 100) * 100) / 100;
+          }
+          if (next !== null && next >= 0 && Math.abs(next - cur) >= 0.01) {
+            stmts.push(env.DB.prepare("UPDATE receipt_records SET expected_amount=?, updated_at=datetime('now') WHERE id=?").bind(next, r.id));
+          }
+        }
+        for (let i = 0; i < stmts.length; i += 50) {
+          await env.DB.batch(stmts.slice(i, i + 50));
+        }
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'BULK_AMOUNT', ?)")
+          .bind(school.id, user.full_name, user.role, `${stmts.length} kaydın beklenen ücreti toplu güncellendi (${mode}).`).run();
+        return jsonResp({ status: "ok", updated_count: stmts.length }, 200, request, env);
+      }
+
       if ((path === "/api/v1/records/" || path === "/api/v1/records") && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const b = await request.json();
+        const { activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPid = b.period_id && b.period_id !== "ALL" ? Number(b.period_id) : (activePeriod?.id || null);
         const extId = `${b.student_name} - ${b.month} - ₺${Number(b.expected_amount || 0).toFixed(2)} - ${b.business_name}`;
         const r = await env.DB.prepare(
-          "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?)"
-        ).bind(school.id, b.business_name.trim(), b.student_name.trim(), b.month.trim(), Number(b.expected_amount || 0), (b.teacher_name || "").trim(), (b.business_phone || "").trim(), (b.teacher_phone || "").trim(), extId).run();
+          "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?)"
+        ).bind(school.id, targetPid, b.business_name.trim(), b.student_name.trim(), b.month.trim(), Number(b.expected_amount || 0), (b.teacher_name || "").trim(), (b.business_phone || "").trim(), (b.teacher_phone || "").trim(), extId).run();
         const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(r.meta.last_row_id).first();
         return jsonResp({ status: "ok", record: (await attachSummaries(env, [rec]))[0] }, 200, request, env);
       }
@@ -1186,7 +1616,13 @@ export default {
         const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
         if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
-        if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (user.role === "ISLETME") {
+          if (rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          const { activePeriod } = await ensureSchoolPeriods(env, school);
+          if (activePeriod && rec.period_id && Number(rec.period_id) !== Number(activePeriod.id)) {
+            return jsonResp({ detail: "Geçmiş dönem kayıtlarına işletme hesabıyla erişilemez." }, 403, request, env);
+          }
+        }
 
         const files = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
         const logs = (await env.DB.prepare("SELECT * FROM audit_logs WHERE record_id=? ORDER BY created_at DESC LIMIT 20").bind(recId).all()).results || [];
@@ -1196,6 +1632,46 @@ export default {
           rejected_files: files.filter((f) => f.file_status === "REJECTED").map(serializeFile),
           logs,
         }, 200, request, env);
+      }
+
+      if (recDetailMatch && method === "PUT") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const recId = Number(recDetailMatch[1]);
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+        const b = await request.json();
+        const studentName = b.student_name !== undefined ? String(b.student_name).trim() : rec.student_name;
+        const businessName = b.business_name !== undefined ? String(b.business_name).trim() : rec.business_name;
+        const monthVal = b.month !== undefined ? String(b.month).trim() : rec.month;
+        const expectedAmount = b.expected_amount !== undefined ? Number(b.expected_amount) : Number(rec.expected_amount || 0);
+        const teacherName = b.teacher_name !== undefined ? String(b.teacher_name).trim() : rec.teacher_name;
+        const bizPhone = b.business_phone !== undefined ? String(b.business_phone).trim() : rec.business_phone;
+        const adminNote = b.admin_note !== undefined ? String(b.admin_note).trim() : rec.admin_note;
+
+        await env.DB.prepare(
+          "UPDATE receipt_records SET student_name=?, business_name=?, month=?, expected_amount=?, teacher_name=?, business_phone=?, admin_note=?, updated_at=datetime('now') WHERE id=?"
+        ).bind(studentName, businessName, monthVal, isNaN(expectedAmount) ? 0 : expectedAmount, teacherName, bizPhone, adminNote, recId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'EDIT_RECORD', ?)")
+          .bind(school.id, recId, user.full_name, user.role, `Kayıt güncellendi: ${studentName} • ${monthVal} • ${expectedAmount} TL`).run();
+
+        const updated = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
+        return jsonResp({ status: "ok", record: (await attachSummaries(env, [updated]))[0] }, 200, request, env);
+      }
+
+      if (recDetailMatch && method === "DELETE") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const recId = Number(recDetailMatch[1]);
+        const rec = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=? AND school_id=?").bind(recId, school.id).first();
+        if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
+        const files = (await env.DB.prepare("SELECT drive_file_id FROM receipt_files WHERE record_id=?").bind(recId).all()).results || [];
+        for (const f of files) {
+          if (f.drive_file_id) await deleteDriveFile(env, school, f.drive_file_id);
+        }
+        await env.DB.prepare("DELETE FROM receipt_files WHERE record_id=?").bind(recId).run();
+        await env.DB.prepare("DELETE FROM receipt_records WHERE id=?").bind(recId).run();
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'DELETE_RECORD', ?)")
+          .bind(school.id, user.full_name, user.role, `Öğrenci kaydı silindi: ${rec.student_name} (${rec.business_name} - ${rec.month})`).run();
+        return jsonResp({ status: "ok", counts: await computeCounts(env, user, null, rec.period_id) }, 200, request, env);
       }
 
       // ----- UPLOAD TO SCHOOL'S GOOGLE DRIVE -----
@@ -1212,6 +1688,12 @@ export default {
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
         if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (!isAdmin && rec.period_id) {
+          const { activePeriod } = await ensureSchoolPeriods(env, school);
+          if (activePeriod && Number(rec.period_id) !== Number(activePeriod.id)) {
+            return jsonResp({ detail: "Arşivlenmiş geçmiş dönemlere dekont yüklenemez." }, 403, request, env);
+          }
+        }
 
         const formData = await request.formData();
         const files = formData.getAll("files");
@@ -1220,7 +1702,7 @@ export default {
 
         if (!files.length) return jsonResp({ detail: "Lütfen en az bir dosya seçin." }, 400, request, env);
 
-        const folders = await ensureSchoolFolders(env, school);
+        const folders = await resolveFoldersForRecord(env, school, rec);
         const existingCnt = Number((await env.DB.prepare("SELECT COUNT(*) as c FROM receipt_files WHERE record_id=? AND file_status!='REJECTED'").bind(recId).first())?.c || 0);
 
         let autoApprovedNow = false;
@@ -1286,10 +1768,16 @@ export default {
       const fileContentMatch = path.match(/^\/api\/v1\/files\/(\d+)\/(content|thumb)$/);
       if (fileContentMatch && method === "GET") {
         const fid = Number(fileContentMatch[1]);
-        const rf = await env.DB.prepare("SELECT rf.*, rr.teacher_name, rr.business_name FROM receipt_files rf JOIN receipt_records rr ON rr.id=rf.record_id WHERE rf.id=? AND rf.school_id=?").bind(fid, school.id).first();
+        const rf = await env.DB.prepare("SELECT rf.*, rr.teacher_name, rr.business_name, rr.period_id FROM receipt_files rf JOIN receipt_records rr ON rr.id=rf.record_id WHERE rf.id=? AND rf.school_id=?").bind(fid, school.id).first();
         if (!rf) return jsonResp({ detail: "Dosya bulunamadı." }, 404, request, env);
         if (user.role === "OGRETMEN" && rf.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
-        if (user.role === "ISLETME" && rf.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        if (user.role === "ISLETME") {
+          if (rf.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          const { activePeriod } = await ensureSchoolPeriods(env, school);
+          if (activePeriod && rf.period_id && Number(rf.period_id) !== Number(activePeriod.id)) {
+            return jsonResp({ detail: "Geçmiş dönem dekontlarına işletme hesabıyla erişilemez." }, 403, request, env);
+          }
+        }
 
         const token = await getValidDriveToken(env, school);
         const driveResp = await fetch(`${DRIVE_API}/files/${rf.drive_file_id}?alt=media`, {
@@ -1318,6 +1806,12 @@ export default {
         if (!isAdmin) {
           if (user.role === "OGRETMEN" && rec.teacher_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
           if (user.role === "ISLETME" && rec.business_name !== user.related_name) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+          if (rec.period_id) {
+            const { activePeriod } = await ensureSchoolPeriods(env, school);
+            if (activePeriod && Number(rec.period_id) !== Number(activePeriod.id)) {
+              return jsonResp({ detail: "Arşivlenmiş geçmiş dönemlerdeki dekontlar silinemez." }, 403, request, env);
+            }
+          }
           if (rf.file_status !== "ACTIVE" || rec.status === "ONAYLANDI") {
             return jsonResp({ detail: "İdare tarafından onaylanmış veya işlem görmüş dekont silinemez." }, 403, request, env);
           }
@@ -1345,7 +1839,7 @@ export default {
         return jsonResp({
           status: "ok",
           message: "Dekont silindi.",
-          counts: await computeCounts(env, user),
+          counts: await computeCounts(env, user, null, rec.period_id),
           record: (await attachSummaries(env, [updatedRec]))[0],
           active_files: updatedFiles.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
           rejected_files: updatedFiles.filter((f) => f.file_status === "REJECTED").map(serializeFile),
@@ -1364,12 +1858,14 @@ export default {
         if (!rec) return jsonResp({ detail: "Kayıt bulunamadı." }, 404, request, env);
         const files = (await env.DB.prepare("SELECT * FROM receipt_files WHERE record_id=? ORDER BY created_at DESC").bind(recId).all()).results || [];
 
-        const folderMap = {
-          pending: school.drive_pending_folder_id,
-          approved: school.drive_approved_folder_id,
-          missing: school.drive_missing_folder_id,
-          rejected: school.drive_rejected_folder_id,
-        };
+        const folderMap = school.drive_connected
+          ? await resolveFoldersForRecord(env, school, rec)
+          : {
+              pending: school.drive_pending_folder_id,
+              approved: school.drive_approved_folder_id,
+              missing: school.drive_missing_folder_id,
+              rejected: school.drive_rejected_folder_id,
+            };
         const moveOne = async (f, key, tag = "") => {
           const ext = (f.mime_type || "").includes("pdf") ? ".pdf" : ".jpg";
           const newName = buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext, tag);
@@ -1444,7 +1940,7 @@ export default {
         return jsonResp({
           status: "ok",
           message,
-          counts: await computeCounts(env, user, body.month),
+          counts: await computeCounts(env, user, body.month, body.period_id || rec.period_id),
           record: (await attachSummaries(env, [updatedRec]))[0],
           active_files: updatedFiles.filter((f) => f.file_status !== "REJECTED").map(serializeFile),
           rejected_files: updatedFiles.filter((f) => f.file_status === "REJECTED").map(serializeFile),
@@ -1455,9 +1951,12 @@ export default {
       if (path === "/api/v1/files/auto-verify" && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const body = await request.json();
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const effectivePid = resolveEffectivePeriodId(body.period_id, user, periods, activePeriod);
         const statuses = body.include_missing ? ["KONTROL", "EKSIK"] : ["KONTROL"];
         let sql = `SELECT * FROM receipt_records WHERE school_id=? AND status IN (${statuses.map(() => "?").join(",")})`;
         const binds = [school.id, ...statuses];
+        if (effectivePid && effectivePid !== "ALL") { sql += " AND period_id=?"; binds.push(Number(effectivePid)); }
         if (body.month && body.month !== "ALL") { sql += " AND month=?"; binds.push(body.month); }
         const recs = (await env.DB.prepare(sql).bind(...binds).all()).results || [];
 
@@ -1479,10 +1978,13 @@ export default {
           if (isPassed) {
             passedCount++;
             if (!body.dry_run) {
+              const recFolders = school.drive_connected ? await resolveFoldersForRecord(env, school, rec) : null;
               for (const f of files) {
                 await env.DB.prepare("UPDATE receipt_files SET file_status='APPROVED' WHERE id=?").bind(f.id).run();
                 const ext = (f.mime_type || "").includes("pdf") ? ".pdf" : ".jpg";
-                await moveDriveFile(env, school, f.drive_file_id, school.drive_approved_folder_id, buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext));
+                if (recFolders) {
+                  await moveDriveFile(env, school, f.drive_file_id, recFolders.approved, buildCleanFilename(rec.student_name, rec.month, rec.expected_amount, rec.business_name, ext));
+                }
               }
               await env.DB.prepare("UPDATE receipt_records SET status='ONAYLANDI', admin_note='', reviewed_by=?, reviewed_at=datetime('now'), updated_at=datetime('now') WHERE id=?")
                 .bind(`Otomatik Kontrol (${user.full_name})`, rec.id).run();
@@ -1526,7 +2028,7 @@ export default {
           mismatch_count: mismatchCount,
           results,
           report_text: reportText,
-          counts: await computeCounts(env, user, body.month),
+          counts: await computeCounts(env, user, body.month, effectivePid),
         }, 200, request, env);
       }
 
@@ -1681,14 +2183,21 @@ export default {
         const usersIn = b.users || [];
         let createdRecords = 0, updatedRecords = 0, createdUsers = 0;
 
-        const existingRecs = (await env.DB.prepare("SELECT id, business_name, student_name, month FROM receipt_records WHERE school_id=?").bind(school.id).all()).results || [];
-        const idxMap = new Map(existingRecs.map((r) => [`${r.business_name.toLowerCase()}|${r.student_name.toLowerCase()}|${r.month.toLowerCase()}`, r.id]));
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPeriod = (b.period_id && /^\d+$/.test(String(b.period_id)))
+          ? (periods.find((p) => p.id === Number(b.period_id)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+
+        // Match duplicates ONLY within this period so retroactive months (e.g. Kasım inside Aralık period) stay in this period!
+        const existingRecs = (await env.DB.prepare("SELECT id, business_name, student_name, month FROM receipt_records WHERE school_id=? AND period_id=?").bind(school.id, targetPid).all()).results || [];
+        const idxMap = new Map(existingRecs.map((r) => [`${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`, r.id]));
 
         const stmts = [];
         for (const r of rows) {
           if (!r.business_name || !r.student_name) continue;
-          const m = r.month || school.active_month || "Genel";
-          const key = `${r.business_name.toLowerCase()}|${r.student_name.toLowerCase()}|${m.toLowerCase()}`;
+          const m = r.month || targetPeriod?.month_label || school.active_month || "Genel";
+          const key = `${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(m)}`;
           const exId = idxMap.get(key);
           if (exId) {
             if (b.overwrite_status) {
@@ -1706,8 +2215,8 @@ export default {
           } else {
             stmts.push(
               env.DB.prepare(
-                "INSERT INTO receipt_records (school_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
-              ).bind(school.id, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "")
+                "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+              ).bind(school.id, targetPid, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "")
             );
             idxMap.set(key, -1);
             createdRecords++;
@@ -1745,14 +2254,24 @@ export default {
             env,
             school.id,
             "ALL",
-            "📢 Yeni Dekont Listesi Yayınlandı",
+            `📢 Yeni Dekont Listesi Yayınlandı${targetPeriod ? ` (${targetPeriod.name})` : ""}`,
             `${school.name} için dekont listesi güncellendi (${createdRecords} yeni kayıt). Lütfen öğrencilerinizi kontrol edip dekontları yükleyiniz.`,
-            "info"
+            "info",
+            "ALL",
+            targetPid
           );
           notifiedCount = bRes.count;
         }
 
-        return jsonResp({ status: "ok", created_records: createdRecords, updated_records: updatedRecords, created_users: createdUsers, notified_count: notifiedCount }, 200, request, env);
+        return jsonResp({
+          status: "ok",
+          period_id: targetPid,
+          period_name: targetPeriod?.name || "",
+          created_records: createdRecords,
+          updated_records: updatedRecords,
+          created_users: createdUsers,
+          notified_count: notifiedCount,
+        }, 200, request, env);
       }
 
       if (path === "/api/v1/admin/schools" && method === "GET") {
