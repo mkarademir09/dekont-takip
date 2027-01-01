@@ -271,6 +271,7 @@ function serializeSchool(s) {
     drive_connected: Boolean(s.drive_connected),
     drive_email: s.drive_email || "",
     whatsapp_template: s.whatsapp_template || "",
+    min_wage_net: Number(s.min_wage_net || 22104.67),
   };
 }
 
@@ -568,6 +569,69 @@ async function resolveFoldersForRecord(env, school, rec) {
   return await ensureSchoolFolders(env, school);
 }
 
+async function carryOverUnpaidFromPreviousPeriod(env, schoolId, targetPeriodId, sourcePeriodId = null) {
+  const allPeriods = (await env.DB.prepare("SELECT * FROM periods WHERE school_id=? ORDER BY id DESC").bind(schoolId).all()).results || [];
+  let srcPeriod = null;
+  if (sourcePeriodId && /^\d+$/.test(String(sourcePeriodId))) {
+    srcPeriod = allPeriods.find((p) => Number(p.id) === Number(sourcePeriodId) && Number(p.id) !== Number(targetPeriodId)) || null;
+  } else {
+    srcPeriod = allPeriods.find((p) => Number(p.id) < Number(targetPeriodId)) || allPeriods.find((p) => Number(p.id) !== Number(targetPeriodId)) || null;
+  }
+  if (!srcPeriod) {
+    return { carried_count: 0, source_period_name: "", skipped_existing: 0 };
+  }
+
+  // Pull ALL unpaid/unapproved records (BEKLIYOR, EKSIK, RET) from previous period (including earlier retroactive months like Ekim!)
+  const unpaid = (await env.DB.prepare(
+    "SELECT * FROM receipt_records WHERE school_id=? AND period_id=? AND status IN ('BEKLIYOR','EKSIK','RET') ORDER BY business_name ASC, student_name ASC"
+  ).bind(schoolId, srcPeriod.id).all()).results || [];
+
+  const existingInTarget = (await env.DB.prepare(
+    "SELECT business_name, student_name, month FROM receipt_records WHERE school_id=? AND period_id=?"
+  ).bind(schoolId, targetPeriodId).all()).results || [];
+  const existSet = new Set(existingInTarget.map((r) => `${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`));
+
+  const stmts = [];
+  let skippedExisting = 0;
+  for (const r of unpaid) {
+    const key = `${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`;
+    if (existSet.has(key)) {
+      skippedExisting++;
+      continue;
+    }
+    existSet.add(key);
+    const note = r.admin_note && r.admin_note.includes("Geriye dönük")
+      ? r.admin_note
+      : `Geriye dönük ödenmeyen maaş (${srcPeriod.month_label || srcPeriod.name} döneminden aktarıldı)`;
+    stmts.push(
+      env.DB.prepare(
+        "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, teacher_phone, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'BEKLIYOR', ?, ?)"
+      ).bind(
+        schoolId,
+        targetPeriodId,
+        r.business_name,
+        r.student_name,
+        r.month,
+        Number(r.expected_amount || 0),
+        r.teacher_name || "",
+        r.business_phone || "",
+        r.teacher_phone || "",
+        note,
+        r.external_id || `${r.student_name} - ${r.month} - ${Number(r.expected_amount || 0).toFixed(2)} - ${r.business_name}`
+      )
+    );
+  }
+  for (let i = 0; i < stmts.length; i += 50) {
+    await env.DB.batch(stmts.slice(i, i + 50));
+  }
+  return {
+    carried_count: stmts.length,
+    source_period_name: srcPeriod.name,
+    source_period_id: srcPeriod.id,
+    skipped_existing: skippedExisting,
+  };
+}
+
 function resolveEffectivePeriodId(rawParam, user, periods, activePeriod) {
   // Businesses (ISLETME) are STRICTLY restricted to the active period only!
   if (user.role === "ISLETME") {
@@ -702,6 +766,9 @@ async function ensureSchemaUpgrades(env) {
   } catch {}
   try {
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS ix_records_school_period ON receipt_records(school_id, period_id)").run();
+  } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN min_wage_net REAL NOT NULL DEFAULT 22104.67").run();
   } catch {}
   _schemaChecked = true;
 }
@@ -1299,6 +1366,21 @@ export default {
         }
         const updated = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(pid).first();
         return jsonResp({ status: "ok", period: serializePeriod(updated), school: serializeSchool(school) }, 200, request, env);
+      }
+
+      const carryOverMatch = path.match(/^\/api\/v1\/periods\/(\d+)\/carry-over$/);
+      if (carryOverMatch && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const targetPid = Number(carryOverMatch[1]);
+        const targetP = await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(targetPid, school.id).first();
+        if (!targetP) return jsonResp({ detail: "Dönem bulunamadı." }, 404, request, env);
+        const b = await request.json().catch(() => ({}));
+        const res = await carryOverUnpaidFromPreviousPeriod(env, school.id, targetPid, b?.source_period_id || null);
+        if (res.carried_count > 0) {
+          await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'CARRY_OVER', ?)")
+            .bind(school.id, user.full_name, user.role, `${res.source_period_name} döneminden ${res.carried_count} ödenmeyen geriye dönük maaş ${targetP.name} dönemine aktarıldı.`).run();
+        }
+        return jsonResp({ status: "ok", ...res }, 200, request, env);
       }
 
       const periodIdMatch = path.match(/^\/api\/v1\/periods\/(\d+)$/);
@@ -2181,7 +2263,8 @@ export default {
             auto_approve_enabled = COALESCE(?, auto_approve_enabled),
             pay_day_start = COALESCE(?, pay_day_start),
             pay_day_end = COALESCE(?, pay_day_end),
-            whatsapp_template = COALESCE(?, whatsapp_template)
+            whatsapp_template = COALESCE(?, whatsapp_template),
+            min_wage_net = COALESCE(?, min_wage_net)
            WHERE id=?`
         ).bind(
           b.name ?? null, b.city ?? null,
@@ -2189,6 +2272,7 @@ export default {
           b.active_month ?? null,
           typeof b.auto_approve_enabled === "boolean" ? (b.auto_approve_enabled ? 1 : 0) : null,
           b.pay_day_start ?? null, b.pay_day_end ?? null, b.whatsapp_template ?? null,
+          b.min_wage_net !== undefined && !isNaN(Number(b.min_wage_net)) && Number(b.min_wage_net) > 0 ? Number(b.min_wage_net) : null,
           school.id
         ).run();
         const updated = await env.DB.prepare("SELECT * FROM schools WHERE id=?").bind(school.id).first();
@@ -2306,13 +2390,18 @@ export default {
         return jsonResp({ status: "ok", created_count: created.length, created }, 200, request, env);
       }
 
-      // Browser-parsed Excel bulk import (zero server xlsx parser overhead!)
+      // Browser-parsed Excel / e-MESEM HTML bulk smart delta import!
       if (path === "/api/v1/admin/import-rows" && method === "POST") {
         if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
         const b = await request.json();
         const rows = b.records || [];
         const usersIn = b.users || [];
-        let createdRecords = 0, updatedRecords = 0, createdUsers = 0;
+        let createdRecords = 0, updatedRecords = 0, unchangedRecords = 0, createdUsers = 0, autoMatchedTeachers = 0;
+
+        if (b.min_wage_net && !isNaN(Number(b.min_wage_net)) && Number(b.min_wage_net) > 0) {
+          await env.DB.prepare("UPDATE schools SET min_wage_net=? WHERE id=?").bind(Number(b.min_wage_net), school.id).run();
+          school.min_wage_net = Number(b.min_wage_net);
+        }
 
         const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
         const targetPeriod = (b.period_id && /^\d+$/.test(String(b.period_id)))
@@ -2320,42 +2409,116 @@ export default {
           : activePeriod;
         const targetPid = targetPeriod?.id || null;
 
-        // Match duplicates ONLY within this period so retroactive months (e.g. Kasım inside Aralık period) stay in this period!
-        const existingRecs = (await env.DB.prepare("SELECT id, business_name, student_name, month FROM receipt_records WHERE school_id=? AND period_id=?").bind(school.id, targetPid).all()).results || [];
-        const idxMap = new Map(existingRecs.map((r) => [`${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`, r.id]));
+        // Build teacher auto-match maps from previous/existing school records (for e-MESEM lists without teacher column!)
+        const stuBizTeacher = new Map();
+        const bizTeacher = new Map();
+        const bizPhoneMap = new Map();
+        if (b.auto_match_teachers !== false) {
+          const hist = (await env.DB.prepare(
+            "SELECT business_name, student_name, teacher_name, business_phone FROM receipt_records WHERE school_id=? AND (teacher_name!='' OR business_phone!='') ORDER BY id DESC"
+          ).bind(school.id).all()).results || [];
+          for (const h of hist) {
+            const bk = trNormKey(h.business_name);
+            const sk = `${bk}|${trNormKey(h.student_name)}`;
+            if (h.teacher_name) {
+              if (!stuBizTeacher.has(sk)) stuBizTeacher.set(sk, h.teacher_name);
+              if (!bizTeacher.has(bk)) bizTeacher.set(bk, h.teacher_name);
+            }
+            if (h.business_phone && !bizPhoneMap.has(bk)) bizPhoneMap.set(bk, h.business_phone);
+          }
+        }
+
+        // Match duplicates ONLY within this period so retroactive months stay in this period & re-uploads optimize deltas!
+        const existingRecs = (await env.DB.prepare(
+          "SELECT id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note FROM receipt_records WHERE school_id=? AND period_id=?"
+        ).bind(school.id, targetPid).all()).results || [];
+        const idxMap = new Map(existingRecs.map((r) => [`${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`, r]));
 
         const stmts = [];
+        const unmatchedBizSet = new Set();
+        const importedBizNames = new Set();
+
         for (const r of rows) {
           if (!r.business_name || !r.student_name) continue;
           const m = r.month || targetPeriod?.month_label || school.active_month || "Genel";
-          const key = `${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(m)}`;
-          const exId = idxMap.get(key);
-          if (exId) {
-            if (b.overwrite_status) {
-              stmts.push(
-                env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
-                  .bind(Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", exId)
-              );
+          const bk = trNormKey(r.business_name);
+          const key = `${bk}|${trNormKey(r.student_name)}|${trNormKey(m)}`;
+          importedBizNames.add(r.business_name.trim());
+
+          let teacherName = String(r.teacher_name || "").trim();
+          if (!teacherName && b.auto_match_teachers !== false) {
+            teacherName = stuBizTeacher.get(`${bk}|${trNormKey(r.student_name)}`) || bizTeacher.get(bk) || "";
+            if (teacherName) autoMatchedTeachers++;
+            else unmatchedBizSet.add(r.business_name.trim());
+          }
+          const bizPhone = String(r.business_phone || "").trim() || bizPhoneMap.get(bk) || "";
+          const amt = Number(r.expected_amount || 0);
+
+          const ex = idxMap.get(key);
+          if (ex && ex.id) {
+            const finalTeacher = teacherName || ex.teacher_name || "";
+            const amtChanged = Math.abs(Number(ex.expected_amount || 0) - amt) >= 0.01;
+            const tchChanged = finalTeacher !== (ex.teacher_name || "");
+            const stChanged = Boolean(b.overwrite_status) && (r.status || "BEKLIYOR") !== ex.status;
+
+            if (amtChanged || tchChanged || stChanged) {
+              if (b.overwrite_status) {
+                stmts.push(
+                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
+                    .bind(amt, finalTeacher, r.status || "BEKLIYOR", r.admin_note || "", ex.id)
+                );
+              } else {
+                // Preserve existing status (ONAYLANDI/KONTROL/EKSIK/RET) and uploaded files!
+                stmts.push(
+                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
+                    .bind(amt, finalTeacher, ex.id)
+                );
+              }
+              updatedRecords++;
             } else {
-              stmts.push(
-                env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
-                  .bind(Number(r.expected_amount || 0), r.teacher_name || "", exId)
-              );
+              unchangedRecords++;
             }
-            updatedRecords++;
           } else {
             stmts.push(
               env.DB.prepare(
-                "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-              ).bind(school.id, targetPid, r.business_name, r.student_name, m, Number(r.expected_amount || 0), r.teacher_name || "", r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "")
+                "INSERT INTO receipt_records (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, status, admin_note, external_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+              ).bind(school.id, targetPid, r.business_name.trim(), r.student_name.trim(), m, amt, teacherName, bizPhone, r.status || "BEKLIYOR", r.admin_note || "", r.external_id || "")
             );
-            idxMap.set(key, -1);
+            idxMap.set(key, { id: 0 });
             createdRecords++;
           }
         }
-        // Execute in fast D1 batches of 50 statements
         for (let i = 0; i < stmts.length; i += 50) {
           await env.DB.batch(stmts.slice(i, i + 50));
+        }
+
+        // Optional: automatically carry over unpaid/unapproved retroactive receipts from previous period!
+        let carryOverRes = { carried_count: 0, source_period_name: "" };
+        if (b.carry_over_unpaid) {
+          carryOverRes = await carryOverUnpaidFromPreviousPeriod(env, school.id, targetPid, b.source_period_id || null);
+        }
+
+        // Optional: auto-create missing ISLETME accounts for brand-new businesses in e-MESEM import
+        if (b.auto_create_businesses && importedBizNames.size > 0) {
+          const exUAll = (await env.DB.prepare("SELECT username, related_name, role FROM users WHERE school_id=?").bind(school.id).all()).results || [];
+          const exUnames = new Set(exUAll.map((x) => x.username.toLowerCase()));
+          const exBizRel = new Set(exUAll.filter((x) => x.role === "ISLETME").map((x) => trNormKey(x.related_name)));
+          const defHash = await hashPassword("123456");
+          const bStmts = [];
+          for (const bName of importedBizNames) {
+            if (exBizRel.has(trNormKey(bName))) continue;
+            let uname = slugUsername(bName);
+            let idx = 2;
+            while (exUnames.has(uname)) uname = `${slugUsername(bName).slice(0, 24)}${idx++}`;
+            exUnames.add(uname);
+            exBizRel.add(trNormKey(bName));
+            bStmts.push(
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'ISLETME', 1)")
+                .bind(school.id, uname, defHash, bName, bName)
+            );
+            createdUsers++;
+          }
+          for (let i = 0; i < bStmts.length; i += 40) await env.DB.batch(bStmts.slice(i, i + 40));
         }
 
         if (usersIn.length) {
@@ -2400,8 +2563,14 @@ export default {
           period_name: targetPeriod?.name || "",
           created_records: createdRecords,
           updated_records: updatedRecords,
+          unchanged_records: unchangedRecords,
           created_users: createdUsers,
+          auto_matched_teachers: autoMatchedTeachers,
+          unmatched_businesses: [...unmatchedBizSet],
+          carried_over_count: carryOverRes.carried_count || 0,
+          carried_over_source: carryOverRes.source_period_name || "",
           notified_count: notifiedCount,
+          school: serializeSchool(school),
         }, 200, request, env);
       }
 

@@ -238,3 +238,177 @@ export async function parseXlsxInBrowser(file, { importUsers = true } = {}) {
 
   return { records, users };
 }
+
+export function calculateMesemSalary({ minWageNet, grade, utText, days }) {
+  const d = Number(days) || 0;
+  const wage = Number(minWageNet) || 0;
+  const isUtp = Boolean(String(utText || "").trim());
+  const isSenior = Number(grade) >= 12 || isUtp;
+  const rate = isSenior ? 0.5 : 0.3;
+  if (d <= 0 || wage <= 0) {
+    return { amount: 0, ratePct: isSenior ? 50 : 30, isUtp };
+  }
+  const effectiveDays = Math.min(30, d);
+  const amount = Math.round(((wage * rate) / 30) * effectiveDays * 100) / 100;
+  return { amount, ratePct: isSenior ? 50 : 30, isUtp };
+}
+
+export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = "Aralık" } = {}) {
+  const doc = new DOMParser().parseFromString(htmlText, "text/html");
+  const tables = Array.from(doc.querySelectorAll("table"));
+  const table = doc.querySelector("#rgOgrenciListesi_ctl00") || tables.find((t) => t.querySelectorAll("tbody tr").length > 0) || tables[0];
+  if (!table) throw new Error("Dosyada geçerli bir e-MESEM öğrenci tablosu bulunamadı.");
+
+  // Detect column indices from thead rows
+  const colMap = { student: 3, grade: 4, ut: 5, business: 8, days: 13, amount: 14 };
+  const headRows = Array.from(table.querySelectorAll("thead tr"));
+  for (const hr of headRows) {
+    const cells = Array.from(hr.querySelectorAll("th, td"));
+    if (cells.length < 8) continue;
+    const found = {};
+    cells.forEach((cell, idx) => {
+      const n = norm(cell.textContent);
+      if (n.includes("ad soyad")) found.student = idx;
+      else if (n === "sinif") found.grade = idx;
+      else if (n === "u.t." || n === "u.t" || n.includes("telafi")) found.ut = idx;
+      else if (n.includes("isletme adi")) found.business = idx;
+      else if (n === "gun" || n.includes("toplam gun")) found.days = idx;
+      else if (n === "ucret" || n.includes("toplam tutar")) found.amount = idx;
+    });
+    if (found.student != null && found.business != null) {
+      Object.assign(colMap, found);
+      break;
+    }
+  }
+
+  const tbodyRows = Array.from(table.querySelectorAll("tbody tr"));
+  const rowsToScan = tbodyRows.length ? tbodyRows : Array.from(table.querySelectorAll("tr")).slice(2);
+
+  // Merge same student + same business into 1 combined salary; keep same student + different business as 2 separate rows!
+  const grouped = new Map();
+  let rawRows = 0;
+  let mergedCount = 0;
+  const mergedExamples = [];
+
+  for (const tr of rowsToScan) {
+    const tds = Array.from(tr.querySelectorAll("td"));
+    if (tds.length < 10) continue;
+    const stu = (tds[colMap.student]?.textContent || "").replace(/\s+/g, " ").trim();
+    const biz = (tds[colMap.business]?.textContent || "").replace(/\s+/g, " ").trim();
+    if (!stu || !biz) continue;
+
+    rawRows++;
+    const gradeRaw = (tds[colMap.grade]?.textContent || "").trim();
+    const grade = parseInt(gradeRaw, 10) || 9;
+    const utText = (tds[colMap.ut]?.textContent || "").replace(/\s+/g, " ").trim();
+    const daysRaw = (tds[colMap.days]?.textContent || "").trim().replace(",", ".");
+    const days = Math.max(0, Number(daysRaw) || 0);
+
+    const key = `${norm(biz)}|${norm(stu)}`;
+    if (grouped.has(key)) {
+      const ex = grouped.get(key);
+      const prevDays = ex.days;
+      ex.days = Math.min(30, ex.days + days);
+      ex.grade = Math.max(ex.grade, grade);
+      if (utText) ex.ut_text = utText;
+      ex.merged_rows += 1;
+      mergedCount++;
+      mergedExamples.push(`${stu} (${biz}): ${prevDays}+${days}=${ex.days} gün`);
+    } else {
+      grouped.set(key, {
+        business_name: biz,
+        student_name: stu,
+        grade,
+        ut_text: utText,
+        days,
+        merged_rows: 1,
+      });
+    }
+  }
+
+  if (grouped.size === 0) {
+    throw new Error("e-MESEM tablosunda okunabilir öğrenci satırı bulunamadı.");
+  }
+
+  const mLabel = String(monthLabel || "Aralık").trim() || "Aralık";
+  const records = [];
+  let zeroDayCount = 0;
+  let totalAmount = 0;
+
+  for (const item of grouped.values()) {
+    const calc = calculateMesemSalary({
+      minWageNet,
+      grade: item.grade,
+      utText: item.ut_text,
+      days: item.days,
+    });
+    if (item.days <= 0) zeroDayCount++;
+    totalAmount += calc.amount;
+
+    records.push({
+      business_name: item.business_name,
+      student_name: item.student_name,
+      month: mLabel,
+      expected_amount: calc.amount,
+      teacher_name: "",
+      status: "BEKLIYOR",
+      admin_note: "",
+      external_id: `${item.student_name} - ${mLabel} - ${calc.amount.toFixed(2)} - ${item.business_name}`,
+      // Extra preview metadata (ignored by DB, helpful in preview UI)
+      _grade: item.grade,
+      _ut: item.ut_text,
+      _days: item.days,
+      _rate_pct: calc.ratePct,
+      _merged_rows: item.merged_rows,
+    });
+  }
+
+  return {
+    format: "emesem",
+    records,
+    users: [],
+    stats: {
+      raw_rows: rawRows,
+      final_rows: records.length,
+      merged_count: mergedCount,
+      merged_examples: mergedExamples,
+      zero_day_count: zeroDayCount,
+      total_amount: Math.round(totalAmount * 100) / 100,
+    },
+  };
+}
+
+export async function parseUploadFileInBrowser(file, { importUsers = true, minWageNet = 22104.67, monthLabel = "Aralık" } = {}) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  if (isZip) {
+    const res = await parseXlsxInBrowser(file, { importUsers });
+    const totalAmount = res.records.reduce((acc, r) => acc + (Number(r.expected_amount) || 0), 0);
+    return {
+      format: "xlsx",
+      records: res.records,
+      users: res.users,
+      stats: {
+        raw_rows: res.records.length,
+        final_rows: res.records.length,
+        merged_count: 0,
+        merged_examples: [],
+        zero_day_count: res.records.filter((r) => Number(r.expected_amount) === 0).length,
+        total_amount: Math.round(totalAmount * 100) / 100,
+      },
+    };
+  }
+
+  // HTML / .xls (e-MESEM export)
+  let text = new TextDecoder("utf-8").decode(bytes);
+  if (text.includes("\uFFFD")) {
+    try {
+      text = new TextDecoder("windows-1254").decode(bytes);
+    } catch (_) {}
+  }
+  if (/<table|<tr|<html/i.test(text)) {
+    return parseEmesemHtml(text, { minWageNet, monthLabel });
+  }
+  throw new Error("Desteklenmeyen dosya biçimi. Lütfen e-MESEM (.xls / HTML) veya Excel (.xlsx) dosyası seçin.");
+}

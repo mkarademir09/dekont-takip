@@ -1,6 +1,6 @@
 import { apiFetch, downloadFileWithAuth, fetchAuthorizedBlobUrl, isCloudMode } from "./api.js";
-import { parseXlsxInBrowser } from "./excel_browser.js";
-import { closeModal, esc, formatDate, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
+import { parseUploadFileInBrowser, parseXlsxInBrowser } from "./excel_browser.js";
+import { closeModal, esc, formatDate, formatTL, openModal, ROLE_LABELS, subscribeDeviceToPush, toast } from "./utils.js";
 
 const TR_MONTHS = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
 const TR_MONTHS_UPPER = ["OCAK", "ŞUBAT", "MART", "NİSAN", "MAYIS", "HAZİRAN", "TEMMUZ", "AĞUSTOS", "EYLÜL", "EKİM", "KASIM", "ARALIK"];
@@ -347,37 +347,69 @@ export async function renderManagement(container, { user, months, periods = [], 
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-header"><div class="card-title">📥 Excel'den Toplu Liste Yükle (.xlsx)</div></div>
+          <div class="card-header"><div class="card-title">📥 e-MESEM (.xls) / Excel (.xlsx) Liste Yükle & Optimize Et</div></div>
           <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; padding:10px 12px; border-radius:9px; font-size:12.5px; margin-bottom:12px;">
-            <strong>📌 Geriye Dönük Maaş Kuralı:</strong> Excel'inizdeki tüm satırlar (aynı dönemde geriye dönük <em>Kasım</em> maaşı gibi kayıtlar dahil) seçili <strong>Dönem</strong> klasöründe toplanır. Yüklediğiniz Excel dosyası da otomatik olarak Drive'daki <strong>5 - Yüklenen Veri Kaynakları</strong> klasörüne yedeklenir.
+            <strong>🤖 Otomatik e-MESEM Hesaplama & Akıllı Güncelleme:</strong>
+            e-MESEM'den indirdiğiniz ham <strong>.xls (HTML)</strong> dosyasını doğrudan yükleyebilirsiniz!
+            <strong>9-10-11. sınıflar %30</strong>, <strong>12. sınıf ve U.T. (Telafi) %50</strong> oranıyla <code>(Ücret/30)×Gün</code> hesaplanır; aynı işletmedeki çift satırlar tek maaşta birleşir, farklı işletmeler ayrı satır olur, <strong>Gün=0 → 0 TL</strong> yazılır.
+            Listeyi sonradan tekrar yüklerseniz onaylı/yüklü dekontlara dokunmadan sadece yeni/değişen kayıtları optimize eder.
           </div>
           <form id="excel-import-form">
-            ${
-              periodsList.length
-                ? `<div class="form-group">
-                    <label class="form-label">Hedef Dönem Klasörü</label>
-                    <select class="select" name="period_id" id="import-period-select">${periodSelectOpts}</select>
-                  </div>`
-                : ""
-            }
-            <div class="form-group">
-              <input type="file" name="file" accept=".xlsx" class="input" required />
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+              ${
+                periodsList.length
+                  ? `<div class="form-group" style="margin-bottom:0; grid-column:1 / -1;">
+                      <label class="form-label">Hedef Dönem Klasörü</label>
+                      <select class="select" name="period_id" id="import-period-select">${periodSelectOpts}</select>
+                    </div>`
+                  : ""
+              }
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">💰 Net Asgari Ücret (TL)</label>
+                <input class="input" type="number" step="0.01" name="min_wage_net" id="import-min-wage" value="${esc(schoolSettings?.min_wage_net || 22104.67)}" required />
+                <span style="font-size:11px; color:var(--text-muted);">Ocak vb. zamda buradan değiştirin</span>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">📅 Maaş Ayı (e-MESEM için)</label>
+                <input class="input" name="month_label" id="import-month-label" value="${esc(targetPeriodObj?.month_label || schoolSettings?.active_month || "Aralık")}" placeholder="Örn: Aralık / Ocak" required />
+                <span style="font-size:11px; color:var(--text-muted);">e-MESEM dosyasında ay etiketi</span>
+              </div>
             </div>
-            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom:14px; font-size:13px;">
+            <div class="form-group">
+              <label class="form-label">e-MESEM (.xls / .html) veya Excel (.xlsx) Dosyası</label>
+              <input type="file" name="file" accept=".xls,.xlsx,.html,.htm" class="input" required />
+            </div>
+            <div style="display:flex; flex-direction:column; gap:7px; margin-bottom:14px; font-size:12.5px;">
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="carry_over_unpaid" checked />
+                <span><strong>🔄 Önceki dönemden yatmayan / onaylanmamış geriye dönük maaşları otomatik ekle</strong> (eski ay & eski tutarıyla bu döneme aktarır)</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="auto_match_teachers" checked />
+                <span>👨‍🏫 Koordinatör öğretmenleri önceki dönemden otomatik eşleştir</span>
+              </label>
+              <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                <input type="checkbox" name="auto_create_businesses" checked />
+                <span>🏢 Yeni işletmeler için otomatik giriş hesabı aç (ilk şifre: <strong>123456</strong>)</span>
+              </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="import_users" checked />
-                <span><strong>Ayarlar / Sayfa2</strong> kullanıcılarını da içeri aktar (başlangıç şifresi: <strong>123456</strong>)</span>
+                <span>Excel'de <strong>Ayarlar / Sayfa2</strong> varsa kullanıcıları da içeri aktar</span>
               </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
                 <input type="checkbox" name="overwrite_status" />
-                <span>Mevcut öğrencilerin onay/ret durumlarını Excel'deki durumla değiştir</span>
+                <span>Mevcut öğrencilerin onay/ret durumlarını sıfırla (önerilmez — işaretsizken onaylı dekontlar korunur)</span>
               </label>
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
-                <input type="checkbox" name="notify_all" checked />
+                <input type="checkbox" name="notify_all" />
                 <span>📢 Yükleme bitince tüm öğretmen ve işletmelere "Yeni Liste Yayınlandı" bildirimi gönder</span>
               </label>
             </div>
-            <button type="submit" class="btn btn-primary">📥 Excel'i İçeri Aktar & Drive'a Yedekle</button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" id="btn-preview-import">👁️ Önizle & Maaşları Gör</button>
+              <button type="submit" class="btn btn-primary">📥 Hesapla, Yükle & Optimize Et</button>
+              ${periodsList.length > 1 ? `<button type="button" class="btn btn-outline btn-sm" id="btn-carry-over-only" title="Sadece önceki dönemden onaylanmamış/yatmayan maaşları seçili döneme aktar">🔄 Önceki Dönemden Yatmayanları Çek</button>` : ""}
+            </div>
           </form>
           <div id="import-result" style="margin-top:12px;"></div>
 
@@ -642,62 +674,209 @@ export async function renderManagement(container, { user, months, periods = [], 
       }
     });
 
-    body.querySelector("#excel-import-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const form = e.target;
+    body.querySelector("#import-period-select")?.addEventListener("change", (e) => {
+      const p = periodsList.find((x) => String(x.id) === String(e.target.value));
+      const mInp = body.querySelector("#import-month-label");
+      if (p?.month_label && mInp) mInp.value = p.month_label;
+    });
+
+    async function executeSmartImport(form, parsedOverride = null) {
       const btn = form.querySelector('button[type="submit"]');
       const chosenFile = form.file.files[0];
+      if (!chosenFile && !parsedOverride) {
+        toast("Lütfen önce bir e-MESEM (.xls) veya Excel (.xlsx) dosyası seçin.", "warning");
+        return;
+      }
       const chosenPeriodId = form.period_id ? Number(form.period_id.value) : (targetPeriodObj?.id || curActivePeriodId);
+      const minWageNet = parseFloat(form.min_wage_net?.value || "22104.67") || 22104.67;
+      const monthLabel = (form.month_label?.value || targetPeriodObj?.month_label || "Aralık").trim();
       btn.disabled = true;
-      btn.textContent = "Aktarılıyor ve Drive'a yedekleniyor...";
+      btn.textContent = "Hesaplanıyor, optimize ediliyor ve Drive'a yedekleniyor...";
       try {
         let res;
         let sourceBackupHtml = "";
         if (isCloudMode()) {
-          const parsed = await parseXlsxInBrowser(chosenFile, { importUsers: form.import_users.checked });
+          const parsed = parsedOverride || (await parseUploadFileInBrowser(chosenFile, {
+            importUsers: form.import_users.checked,
+            minWageNet,
+            monthLabel,
+          }));
           res = await apiFetch("/api/v1/admin/import-rows", {
             method: "POST",
             body: JSON.stringify({
               period_id: chosenPeriodId,
-              records: parsed.records,
+              min_wage_net: minWageNet,
+              records: parsed.records.map(({ _grade, _ut, _days, _rate_pct, _merged_rows, ...clean }) => clean),
               users: form.import_users.checked ? parsed.users : [],
               use_default_password: true,
               force_password_change: true,
               overwrite_status: form.overwrite_status.checked,
+              auto_match_teachers: form.auto_match_teachers ? form.auto_match_teachers.checked : true,
+              auto_create_businesses: form.auto_create_businesses ? form.auto_create_businesses.checked : true,
+              carry_over_unpaid: form.carry_over_unpaid ? form.carry_over_unpaid.checked : false,
               notify_all: form.notify_all ? form.notify_all.checked : false,
             }),
           });
-          // Archive the uploaded source .xlsx file into Drive "5 - Yüklenen Veri Kaynakları"
-          try {
-            const sfd = new FormData();
-            sfd.append("file", chosenFile);
-            if (chosenPeriodId) sfd.append("period_id", String(chosenPeriodId));
-            const sRes = await apiFetch("/api/v1/drive/upload-source", { method: "POST", body: sfd });
-            if (sRes.link) {
-              sourceBackupHtml = `<div style="margin-top:6px;">☁️ Kaynak Excel dosyası Drive'daki <strong>5 - Yüklenen Veri Kaynakları</strong> klasörüne yedeklendi: <a href="${esc(sRes.link)}" target="_blank" rel="noopener" style="text-decoration:underline; font-weight:700;">${esc(sRes.filename)} ↗</a></div>`;
-            }
-          } catch (_) {}
+          if (res.school) {
+            schoolSettings = res.school;
+            onSchoolUpdated(res.school);
+          }
+          // Archive the uploaded source .xls/.xlsx file into Drive "5 - Yüklenen Veri Kaynakları"
+          if (chosenFile) {
+            try {
+              const sfd = new FormData();
+              sfd.append("file", chosenFile);
+              if (chosenPeriodId) sfd.append("period_id", String(chosenPeriodId));
+              const sRes = await apiFetch("/api/v1/drive/upload-source", { method: "POST", body: sfd });
+              if (sRes.link) {
+                sourceBackupHtml = `<div style="margin-top:6px;">☁️ Veri kaynağı Drive'daki <strong>5 - Yüklenen Veri Kaynakları</strong> klasörüne yedeklendi: <a href="${esc(sRes.link)}" target="_blank" rel="noopener" style="text-decoration:underline; font-weight:700;">${esc(sRes.filename)} ↗</a></div>`;
+              }
+            } catch (_) {}
+          }
+          const unmatchedHtml = res.unmatched_businesses?.length
+            ? `<div style="margin-top:6px; color:#92400e;">⚠️ Önceki dönemde koordinatör öğretmeni bulunmayan <strong>${res.unmatched_businesses.length} yeni işletme</strong> var: ${esc(res.unmatched_businesses.slice(0, 6).join(", "))}${res.unmatched_businesses.length > 6 ? " ..." : ""}</div>`
+            : "";
+          const carryHtml = res.carried_over_count > 0
+            ? `<div style="margin-top:6px;">🔄 <strong>${esc(res.carried_over_source)}</strong> döneminden ödenmeyen <strong>${res.carried_over_count} geriye dönük maaş</strong> bu döneme otomatik eklendi!</div>`
+            : "";
+          const mergeHtml = parsed.stats?.merged_count > 0
+            ? `<div style="margin-top:4px;">🔗 Aynı işletmedeki <strong>${parsed.stats.merged_count}</strong> çift satır tek maaş olarak birleştirildi.</div>`
+            : "";
+          body.querySelector("#import-result").innerHTML = `
+            <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:12.5px; line-height:1.5;">
+              ✅ <strong>${esc(res.period_name || "")}</strong> aktarımı tamamlandı!
+              <div style="margin-top:4px;">
+                ✨ Yeni eklenen: <strong>${res.created_records}</strong> •
+                ✏️ Güncellenen: <strong>${res.updated_records}</strong> •
+                ✓ Değişmeden korunan: <strong>${res.unchanged_records || 0}</strong> •
+                👨‍🏫 Otomatik eşleşen öğretmen: <strong>${res.auto_matched_teachers || 0}</strong> •
+                👥 Yeni kullanıcı: <strong>${res.created_users}</strong>
+                ${res.notified_count ? ` • 📢 Bildirilen: <strong>${res.notified_count}</strong>` : ""}
+              </div>
+              ${mergeHtml}${carryHtml}${sourceBackupHtml}${unmatchedHtml}
+            </div>
+          `;
         } else {
           const fd = new FormData();
           fd.append("file", chosenFile);
           fd.append("import_users", form.import_users.checked ? "true" : "false");
           fd.append("overwrite_status", form.overwrite_status.checked ? "true" : "false");
           res = await apiFetch("/api/v1/admin/import-excel", { method: "POST", body: fd });
+          body.querySelector("#import-result").innerHTML = `
+            <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:13px;">
+              ✅ Aktarım tamamlandı! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>.
+            </div>
+          `;
         }
-        body.querySelector("#import-result").innerHTML = `
-          <div style="background:var(--success-soft); color:#065f46; padding:12px; border-radius:10px; font-size:13px;">
-            ✅ Aktarım tamamlandı${res.period_name ? ` (<strong>${esc(res.period_name)}</strong>)` : ""}! Yeni kayıt: <strong>${res.created_records}</strong>, Güncellenen: <strong>${res.updated_records}</strong>, Yeni kullanıcı: <strong>${res.created_users}</strong>${res.notified_count ? `, Bildirilen kişi: <strong>${res.notified_count}</strong>` : ""}.
-            ${sourceBackupHtml}
-          </div>
-        `;
-        toast("Excel başarıyla içeri aktarıldı!", "success");
+        toast("✅ Liste hesaplandı ve döneme aktarıldı!", "success");
         await refreshPeriods();
         onDataChanged();
       } catch (err) {
         toast(err.message, "error");
       } finally {
         btn.disabled = false;
-        btn.textContent = "📥 Excel'i İçeri Aktar & Drive'a Yedekle";
+        btn.textContent = "📥 Hesapla, Yükle & Optimize Et";
+      }
+    }
+
+    body.querySelector("#excel-import-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await executeSmartImport(e.target);
+    });
+
+    body.querySelector("#btn-preview-import")?.addEventListener("click", async () => {
+      const form = body.querySelector("#excel-import-form");
+      const chosenFile = form?.file?.files?.[0];
+      if (!chosenFile) {
+        toast("Önizlemek için önce bir e-MESEM (.xls) veya Excel (.xlsx) dosyası seçin.", "warning");
+        return;
+      }
+      const minWageNet = parseFloat(form.min_wage_net?.value || "22104.67") || 22104.67;
+      const monthLabel = (form.month_label?.value || targetPeriodObj?.month_label || "Aralık").trim();
+      try {
+        const parsed = await parseUploadFileInBrowser(chosenFile, {
+          importUsers: form.import_users.checked,
+          minWageNet,
+          monthLabel,
+        });
+        const st = parsed.stats || {};
+        const box = openModal(`
+          <div class="card-header">
+            <div>
+              <div class="card-title">👁️ Hesaplama Önizlemesi (${parsed.format === "emesem" ? "e-MESEM Otomatik Hesaplama" : "Excel"})</div>
+              <div style="font-size:12px; color:var(--text-muted);">Net Asgari Ücret: <strong>${formatTL(minWageNet)}</strong> • Ay: <strong>${esc(monthLabel)}</strong> • Ham Satır: <strong>${st.raw_rows}</strong> → Net Kayıt: <strong>${st.final_rows}</strong></div>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="pi-close">✕</button>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(130px,1fr)); gap:8px; margin-bottom:12px;">
+            <div class="card" style="padding:10px; text-align:center;"><div style="font-size:11px; color:var(--text-muted); font-weight:700;">ÖĞRENCİ KAYDI</div><div style="font-size:20px; font-weight:800;">${st.final_rows}</div></div>
+            <div class="card" style="padding:10px; text-align:center;"><div style="font-size:11px; color:var(--text-muted); font-weight:700;">TOPLAM ÜCRET</div><div style="font-size:17px; font-weight:800; color:var(--success);">${formatTL(st.total_amount)}</div></div>
+            <div class="card" style="padding:10px; text-align:center;"><div style="font-size:11px; color:var(--text-muted); font-weight:700;">BİRLEŞTİRİLEN</div><div style="font-size:20px; font-weight:800; color:var(--primary);">${st.merged_count || 0}</div></div>
+            <div class="card" style="padding:10px; text-align:center;"><div style="font-size:11px; color:var(--text-muted); font-weight:700;">0 GÜN / 0 TL</div><div style="font-size:20px; font-weight:800; color:var(--warning);">${st.zero_day_count || 0}</div></div>
+          </div>
+          ${
+            st.merged_examples?.length
+              ? `<div style="background:#eef2ff; border:1px solid #c7d2fe; color:#312e81; padding:8px 12px; border-radius:8px; font-size:12px; margin-bottom:10px;">
+                  <strong>🔗 Aynı işletmede birleştirilen öğrenciler:</strong> ${esc(st.merged_examples.join(" • "))}
+                </div>`
+              : ""
+          }
+          <div class="table-wrap" style="max-height:360px; overflow-y:auto; border:1px solid var(--border); border-radius:10px;">
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Öğrenci</th><th>İşletme</th>${parsed.format === "emesem" ? "<th>Sınıf / Oran</th><th>Gün</th>" : ""}<th>Ay</th><th style="text-align:right;">Hesaplanan Ücret</th></tr></thead>
+              <tbody>
+                ${parsed.records
+                  .map(
+                    (r, i) => `<tr>
+                      <td>${i + 1}</td>
+                      <td><strong>${esc(r.student_name)}</strong>${r._merged_rows > 1 ? ` <span class="badge badge-MATCH">🔗 ${r._merged_rows} satır birleşti</span>` : ""}</td>
+                      <td style="font-size:12px;">${esc(r.business_name)}</td>
+                      ${parsed.format === "emesem" ? `<td>${esc(r._grade)}. Sınıf${r._ut ? ` <strong>${esc(r._ut)}</strong>` : ""} (%${r._rate_pct})</td><td><strong>${r._days}</strong></td>` : ""}
+                      <td>${esc(r.month)}</td>
+                      <td style="text-align:right; font-weight:800;">${formatTL(r.expected_amount)}</td>
+                    </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+          <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
+            <button type="button" class="btn btn-outline" id="pi-cancel">Kapat</button>
+            <button type="button" class="btn btn-success" id="pi-confirm">✅ Onayla ve Döneme Aktar</button>
+          </div>
+        `, { wide: true });
+        box.querySelector("#pi-close").onclick = closeModal;
+        box.querySelector("#pi-cancel").onclick = closeModal;
+        box.querySelector("#pi-confirm").onclick = async () => {
+          closeModal();
+          await executeSmartImport(form, parsed);
+        };
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+
+    body.querySelector("#btn-carry-over-only")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const form = body.querySelector("#excel-import-form");
+      const chosenPeriodId = form?.period_id ? Number(form.period_id.value) : (targetPeriodObj?.id || curActivePeriodId);
+      if (!confirm("Önceki dönemdeki tüm onaylanmamış/yatmayan (Bekliyor / Eksik / Ret) geriye dönük maaşlar seçili döneme aktarılsın mı?")) return;
+      btn.disabled = true;
+      btn.textContent = "Aktarılıyor...";
+      try {
+        const res = await apiFetch(`/api/v1/periods/${chosenPeriodId}/carry-over`, { method: "POST", body: JSON.stringify({}) });
+        if (res.carried_count > 0) {
+          toast(`🔄 ${res.source_period_name} döneminden ${res.carried_count} geriye dönük maaş eklendi!`, "success");
+          await refreshPeriods();
+          onDataChanged();
+        } else {
+          toast(`Aktarılacak yeni ödenmemiş kayıt bulunamadı (${res.source_period_name || "önceki dönem"}).`, "info");
+        }
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 Önceki Dönemden Yatmayanları Çek";
       }
     });
 
@@ -1148,6 +1327,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div class="form-group"><label class="form-label">Okul Adı</label><input class="input" name="name" value="${esc(schoolSettings.name)}" required /></div>
             <div class="form-group"><label class="form-label">İl / İlçe</label><input class="input" name="city" value="${esc(schoolSettings.city || "")}" /></div>
             <div class="form-group"><label class="form-label">Varsayılan Aktif Ay</label><input class="input" name="active_month" value="${esc(schoolSettings.active_month || "")}" placeholder="Örn: Aralık" /></div>
+            <div class="form-group"><label class="form-label">💰 Varsayılan Net Asgari Ücret (TL)</label><input class="input" type="number" step="0.01" name="min_wage_net" value="${esc(schoolSettings.min_wage_net || 22104.67)}" /></div>
             <div class="form-group">
               <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
               <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>
@@ -1198,6 +1378,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             name: f.name.value,
             city: f.city.value,
             active_month: f.active_month.value,
+            min_wage_net: parseFloat(f.min_wage_net?.value || "22104.67") || 22104.67,
             whatsapp_template: f.whatsapp_template.value,
             submission_open: f.submission_open.checked,
             auto_approve_enabled: f.auto_approve_enabled.checked,
