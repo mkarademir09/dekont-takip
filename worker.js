@@ -272,8 +272,8 @@ function serializeSchool(s) {
     drive_email: s.drive_email || "",
     whatsapp_template: s.whatsapp_template || "",
     min_wage_net: Number(s.min_wage_net || 22104.67),
-    parent_approval_url: s.parent_approval_url || "https://www.google.com.tr",
-    business_approval_url: s.business_approval_url || "https://www.google.com.tr",
+    parent_approval_url: s.parent_approval_url || "https://meb.ai/UlTnVEY",
+    business_approval_url: s.business_approval_url || "https://meb.ai/UlTnVEY",
   };
 }
 
@@ -815,10 +815,10 @@ async function ensureSchemaUpgrades(env) {
     await env.DB.prepare("ALTER TABLE schools ADD COLUMN min_wage_net REAL NOT NULL DEFAULT 22104.67").run();
   } catch {}
   try {
-    await env.DB.prepare("ALTER TABLE schools ADD COLUMN parent_approval_url TEXT NOT NULL DEFAULT 'https://www.google.com.tr'").run();
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN parent_approval_url TEXT NOT NULL DEFAULT 'https://meb.ai/UlTnVEY'").run();
   } catch {}
   try {
-    await env.DB.prepare("ALTER TABLE schools ADD COLUMN business_approval_url TEXT NOT NULL DEFAULT 'https://www.google.com.tr'").run();
+    await env.DB.prepare("ALTER TABLE schools ADD COLUMN business_approval_url TEXT NOT NULL DEFAULT 'https://meb.ai/UlTnVEY'").run();
   } catch {}
   try {
     await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN parent_approval_missing INTEGER NOT NULL DEFAULT 0").run();

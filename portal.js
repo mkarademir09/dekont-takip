@@ -189,30 +189,57 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
 
   function openApprovalInfoModal(rec, kind) {
     const isBiz = kind === "business";
-    const rawUrl = (isBiz ? user.school?.business_approval_url : user.school?.parent_approval_url) || "https://www.google.com.tr";
+    const rawUrl = (isBiz ? user.school?.business_approval_url : user.school?.parent_approval_url) || "https://meb.ai/UlTnVEY";
     const safeHref = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
     const displayUrl = rawUrl.replace(/^https?:\/\//i, "");
+    const emesemHref = "https://e-mesem.meb.gov.tr";
     const title = isBiz ? "🛠️ Usta Öğretici Onayı Eksik!" : "⚠️ Veli Onayı Eksik!";
-    const bodyHtml = isBiz
+
+    const stepsHtml = isBiz
       ? `
-        <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
-          <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a>
-          linkine tıklayarak <strong>işletme / usta öğretici</strong> kaydının onaylanmasını sağlayın.
-        </p>
-        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13.5px; line-height:1.6; margin-bottom:14px;">
-          <strong>⚠️ Önemli Uyarı:</strong> Usta öğretici / işletme onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
+        <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+          <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--primary); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">1</span>
+            <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
+              Önce <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısını açarak onay işleminin nasıl yapıldığını izleyin.
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--success); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">2</span>
+            <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
+              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yaparak <strong>usta öğretici / işletme</strong> onay işlemini tamamlayın.
+            </div>
+          </div>
         </div>
-        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen usta öğretici onayının yapılmasını sağlayın!</p>
+        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13px; line-height:1.6;">
+          <strong>⚠️ Önemli Uyarı:</strong> Usta öğretici / işletme onayı verilmemesi halinde devlet katkısı kapsamındaki meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>. Lütfen onay işleminin en kısa sürede yapılmasını sağlayın!
+        </div>
       `
       : `
-        <p style="font-size:14px; line-height:1.65; color:#1e293b; margin-bottom:12px;">
-          <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a>
-          linkine tıklayarak <strong>öğrenci velisi / öğrenci 18 yaş durumuna göre veli onayı</strong> verilmesini sağlayın.
-        </p>
-        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13.5px; line-height:1.6; margin-bottom:14px;">
-          <strong>⚠️ Önemli Uyarı:</strong> Veli onayı verilmemesi halinde devlet katkısı olan meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>.
+        <div style="display:flex; flex-direction:column; gap:10px; margin-bottom:14px;">
+          <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--primary); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">1</span>
+            <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
+              Önce <a href="${esc(safeHref)}" target="_blank" rel="noopener" style="color:var(--primary); font-weight:800; text-decoration:underline;">${esc(displayUrl)}</a> bağlantısını açarak veli onay işleminin nasıl yapıldığını izleyin.
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; align-items:flex-start; background:#f8fafc; border:1px solid #e2e8f0; padding:11px 13px; border-radius:10px;">
+            <span style="display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:999px; background:var(--success); color:#fff; font-weight:800; font-size:12px; flex-shrink:0;">2</span>
+            <div style="font-size:13.5px; line-height:1.55; color:#1e293b;">
+              Ardından <a href="${emesemHref}" target="_blank" rel="noopener" style="color:#047857; font-weight:800; text-decoration:underline;">e-mesem.meb.gov.tr</a> sitesine giriş yaparak onay işlemini tamamlayın.
+            </div>
+          </div>
         </div>
-        <p style="font-size:13.5px; font-weight:700; color:#b91c1c;">Lütfen veli onayının yapılmasını sağlayın!</p>
+        <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; padding:11px 14px; border-radius:10px; font-size:13px; line-height:1.6; margin-bottom:12px;">
+          <strong>👤 Onaylama Kim Tarafından Yapılır?</strong>
+          <ul style="margin:5px 0 0 18px; padding:0;">
+            <li><strong>18 yaşından küçük öğrencilerde:</strong> Onay işlemi <strong>öğrenci velisi</strong> tarafından yapılır.</li>
+            <li><strong>18 yaşından büyük öğrencilerde:</strong> Onay işlemi <strong>öğrencinin kendisi</strong> tarafından yapılır.</li>
+          </ul>
+        </div>
+        <div style="background:#fef2f2; border:1px solid #fecaca; color:#991b1b; padding:12px 14px; border-radius:10px; font-size:13px; line-height:1.6;">
+          <strong>⚠️ Önemli Uyarı:</strong> Veli onayı verilmemesi halinde devlet katkısı kapsamındaki meslek dallarında <strong>devlet katkısı ödenmez</strong> ve sistem yapılan <strong>sözleşmeyi iptal edebilir</strong>. Lütfen veli onayının en kısa sürede yapılmasını sağlayın!
+        </div>
       `;
 
     const box = openModal(`
@@ -223,10 +250,11 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
         </div>
         <button class="btn btn-ghost btn-sm" id="am-close">✕</button>
       </div>
-      ${bodyHtml}
+      ${stepsHtml}
       <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:16px;">
-        <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn btn-primary">🔗 Onay Sayfasına Git (${esc(displayUrl)}) ↗</a>
-        <button type="button" class="btn btn-outline" id="am-ok">Anladım / Kapat</button>
+        <a href="${esc(safeHref)}" target="_blank" rel="noopener" class="btn btn-primary">🎬 Rehberi İzle (${esc(displayUrl)}) ↗</a>
+        <a href="${emesemHref}" target="_blank" rel="noopener" class="btn btn-success">🌐 e-MESEM'e Git ↗</a>
+        <button type="button" class="btn btn-outline" id="am-ok">Kapat</button>
       </div>
     `);
     box.querySelector("#am-close").onclick = closeModal;

@@ -2149,8 +2149,8 @@ export async function renderManagement(container, { user, months, periods = [], 
             <div class="form-group"><label class="form-label">İl / İlçe</label><input class="input" name="city" value="${esc(schoolSettings.city || "")}" /></div>
             <div class="form-group"><label class="form-label">Varsayılan Aktif Ay</label><input class="input" name="active_month" value="${esc(schoolSettings.active_month || "")}" placeholder="Örn: Aralık" /></div>
             <div class="form-group"><label class="form-label">💰 Varsayılan Net Asgari Ücret (TL)</label><input class="input" type="number" step="0.01" name="min_wage_net" value="${esc(schoolSettings.min_wage_net || 22104.67)}" /></div>
-            <div class="form-group"><label class="form-label">🔗 Veli Onayı Linki</label><input class="input" name="parent_approval_url" value="${esc(schoolSettings.parent_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
-            <div class="form-group"><label class="form-label">🔗 Usta Öğretici Onayı Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://www.google.com.tr")}" placeholder="https://www.google.com.tr" /></div>
+            <div class="form-group"><label class="form-label">🔗 Veli Onayı Rehber Linki</label><input class="input" name="parent_approval_url" value="${esc(schoolSettings.parent_approval_url || "https://meb.ai/UlTnVEY")}" placeholder="https://meb.ai/UlTnVEY" /></div>
+            <div class="form-group"><label class="form-label">🔗 Usta Öğretici Onayı Rehber Linki</label><input class="input" name="business_approval_url" value="${esc(schoolSettings.business_approval_url || "https://meb.ai/UlTnVEY")}" placeholder="https://meb.ai/UlTnVEY" /></div>
             <div class="form-group">
               <label class="form-label">WhatsApp Bilgilendirme Mesaj Şablonu</label>
               <textarea class="textarea" rows="3" name="whatsapp_template">${esc(schoolSettings.whatsapp_template || "")}</textarea>
@@ -2202,8 +2202,8 @@ export async function renderManagement(container, { user, months, periods = [], 
             city: f.city.value,
             active_month: f.active_month.value,
             min_wage_net: parseFloat(f.min_wage_net?.value || "22104.67") || 22104.67,
-            parent_approval_url: f.parent_approval_url?.value?.trim() || "https://www.google.com.tr",
-            business_approval_url: f.business_approval_url?.value?.trim() || "https://www.google.com.tr",
+            parent_approval_url: f.parent_approval_url?.value?.trim() || "https://meb.ai/UlTnVEY",
+            business_approval_url: f.business_approval_url?.value?.trim() || "https://meb.ai/UlTnVEY",
             whatsapp_template: f.whatsapp_template.value,
             submission_open: f.submission_open.checked,
             auto_approve_enabled: f.auto_approve_enabled.checked,
