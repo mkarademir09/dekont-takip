@@ -332,6 +332,8 @@ export async function renderManagement(container, { user, months, periods = [], 
                           <td style="text-align:right; white-space:nowrap;">
                             <button type="button" class="btn btn-outline btn-sm" data-view-period="${p.id}">👁️ Görüntüle</button>
                             ${!p.is_active ? `<button type="button" class="btn btn-primary btn-sm" data-activate-period="${p.id}">Aktif Yap</button>` : ""}
+                            <button type="button" class="btn btn-outline btn-sm" data-rename-period="${p.id}" title="Dönem adını düzenle">✏️</button>
+                            ${periodsList.length > 1 ? `<button type="button" class="btn btn-danger btn-sm" data-delete-period="${p.id}" title="Dönemi sil">🗑️</button>` : ""}
                           </td>
                         </tr>`
                       )
@@ -536,6 +538,73 @@ export async function renderManagement(container, { user, months, periods = [], 
           curSelectedPeriodId = pid;
           if (onPeriodChanged) await onPeriodChanged(pid);
           toast("✅ Aktif dönem değiştirildi!", "success");
+          draw();
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+
+    body.querySelectorAll("[data-rename-period]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = periodsList.find((x) => Number(x.id) === Number(btn.dataset.renamePeriod));
+        if (!p) return;
+        const box = openModal(`
+          <div class="card-header">
+            <div class="card-title">✏️ Dönem Adını Düzenle</div>
+            <button class="btn btn-ghost btn-sm" id="rp-close">✕</button>
+          </div>
+          <form id="rename-period-form">
+            <div class="form-group">
+              <label class="form-label">Dönem Klasör Adı</label>
+              <input class="input" name="name" value="${esc(p.name)}" required />
+            </div>
+            <button type="submit" class="btn btn-primary" style="width:100%;">💾 Kaydet</button>
+          </form>
+        `);
+        box.querySelector("#rp-close").onclick = closeModal;
+        box.querySelector("#rename-period-form").onsubmit = async (e) => {
+          e.preventDefault();
+          const newName = e.target.name.value.trim();
+          if (!newName) return;
+          try {
+            await apiFetch(`/api/v1/periods/${p.id}`, {
+              method: "PUT",
+              body: JSON.stringify({ name: newName }),
+            });
+            closeModal();
+            toast("✅ Dönem adı güncellendi!", "success");
+            await refreshPeriods();
+            if (onPeriodChanged) await onPeriodChanged(curSelectedPeriodId);
+            draw();
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        };
+      });
+    });
+
+    body.querySelectorAll("[data-delete-period]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const p = periodsList.find((x) => Number(x.id) === Number(btn.dataset.deletePeriod));
+        if (!p) return;
+        const cnt = Number(p.records_count || 0);
+        const warn = cnt > 0
+          ? `'${p.name}' dönemi ve içindeki ${cnt} öğrenci kaydı SİLİNECEK!\n\nDevam etmek istediğinize emin misiniz?`
+          : `'${p.name}' dönemi silinsin mi?`;
+        if (!confirm(warn)) return;
+        const delDrive = p.drive_folder_url
+          ? confirm("Google Drive'daki dönem klasörü de çöp kutusuna taşınsın mı?\n(Tamam = Drive klasörünü de çöpe at, İptal = Sadece uygulamadan sil)")
+          : false;
+        try {
+          const res = await apiFetch(`/api/v1/periods/${p.id}`, {
+            method: "DELETE",
+            body: JSON.stringify({ delete_drive_folder: delDrive }),
+          });
+          toast(`🗑️ '${p.name}' dönemi silindi.`, "success");
+          await refreshPeriods();
+          curSelectedPeriodId = res.active_period_id || curActivePeriodId;
+          if (onPeriodChanged) await onPeriodChanged(curSelectedPeriodId);
           draw();
         } catch (err) {
           toast(err.message, "error");

@@ -464,7 +464,7 @@ async function ensureSchoolPeriods(env, school) {
     }
     const mNum = guessMonthNumFromLabel(monthLabel);
     const nowYear = new Date().getFullYear();
-    const yr = mNum === 12 && new Date().getMonth() === 0 ? nowYear - 1 : nowYear;
+    const yr = mNum > (new Date().getMonth() + 1) ? nowYear - 1 : nowYear;
     const pName = buildDefaultPeriodName(yr, mNum);
     const ins = await env.DB.prepare(
       `INSERT INTO periods (school_id, name, year, month_num, month_label, is_active, is_archived, drive_folder_id, drive_pending_folder_id, drive_approved_folder_id, drive_missing_folder_id, drive_rejected_folder_id, drive_sources_folder_id, drive_sheet_file_id)
@@ -491,20 +491,58 @@ async function ensureSchoolPeriods(env, school) {
   return { periods, activePeriod };
 }
 
+async function isDriveFolderAlive(token, folderId) {
+  if (!folderId) return false;
+  try {
+    const r = await fetch(`${DRIVE_API}/files/${folderId}?fields=id,trashed`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!r.ok) return false;
+    const d = await r.json();
+    return Boolean(d?.id) && !d.trashed;
+  } catch {
+    return false;
+  }
+}
+
 async function ensurePeriodFolders(env, school, period) {
   const token = await getValidDriveToken(env, school);
-  const schoolRootId = school.drive_root_folder_id || (await findOrCreateFolder(token, `Dekont Takip Pro - ${school.code}`));
-  if (!school.drive_root_folder_id) {
+  const schoolRootAlive = await isDriveFolderAlive(token, school.drive_root_folder_id);
+  const schoolRootId = schoolRootAlive
+    ? school.drive_root_folder_id
+    : (await findOrCreateFolder(token, `Dekont Takip Pro - ${school.code}`));
+  if (schoolRootId !== school.drive_root_folder_id) {
     await env.DB.prepare("UPDATE schools SET drive_root_folder_id=? WHERE id=?").bind(schoolRootId, school.id).run();
     school.drive_root_folder_id = schoolRootId;
   }
 
+  // If user manually deleted/trashed the period folder in Drive, detect & recreate cleanly!
+  const periodFolderAlive = await isDriveFolderAlive(token, period.drive_folder_id);
+  if (!periodFolderAlive) {
+    period.drive_folder_id = "";
+    period.drive_pending_folder_id = "";
+    period.drive_approved_folder_id = "";
+    period.drive_missing_folder_id = "";
+    period.drive_rejected_folder_id = "";
+    period.drive_sources_folder_id = "";
+  }
+
   const periodFolderId = period.drive_folder_id || (await findOrCreateFolder(token, period.name, schoolRootId));
-  const pendingId = period.drive_pending_folder_id || (await findOrCreateFolder(token, "1 - Kontrol Edilenler", periodFolderId));
-  const approvedId = period.drive_approved_folder_id || (await findOrCreateFolder(token, "2 - Onaylananlar", periodFolderId));
-  const missingId = period.drive_missing_folder_id || (await findOrCreateFolder(token, "3 - Eksikler", periodFolderId));
-  const rejectedId = period.drive_rejected_folder_id || (await findOrCreateFolder(token, "4 - Ret Edilenler", periodFolderId));
-  const sourcesId = period.drive_sources_folder_id || (await findOrCreateFolder(token, "5 - Yüklenen Veri Kaynakları", periodFolderId));
+  const pendingId = (period.drive_pending_folder_id && await isDriveFolderAlive(token, period.drive_pending_folder_id))
+    ? period.drive_pending_folder_id
+    : (await findOrCreateFolder(token, "1 - Kontrol Edilenler", periodFolderId));
+  const approvedId = (period.drive_approved_folder_id && await isDriveFolderAlive(token, period.drive_approved_folder_id))
+    ? period.drive_approved_folder_id
+    : (await findOrCreateFolder(token, "2 - Onaylananlar", periodFolderId));
+  const missingId = (period.drive_missing_folder_id && await isDriveFolderAlive(token, period.drive_missing_folder_id))
+    ? period.drive_missing_folder_id
+    : (await findOrCreateFolder(token, "3 - Eksikler", periodFolderId));
+  const rejectedId = (period.drive_rejected_folder_id && await isDriveFolderAlive(token, period.drive_rejected_folder_id))
+    ? period.drive_rejected_folder_id
+    : (await findOrCreateFolder(token, "4 - Ret Edilenler", periodFolderId));
+  const sourcesId = (period.drive_sources_folder_id && await isDriveFolderAlive(token, period.drive_sources_folder_id))
+    ? period.drive_sources_folder_id
+    : (await findOrCreateFolder(token, "5 - Yüklenen Veri Kaynakları", periodFolderId));
 
   await env.DB.prepare(
     `UPDATE periods SET drive_folder_id=?, drive_pending_folder_id=?, drive_approved_folder_id=?, drive_missing_folder_id=?, drive_rejected_folder_id=?, drive_sources_folder_id=? WHERE id=?`
@@ -1261,6 +1299,99 @@ export default {
         }
         const updated = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(pid).first();
         return jsonResp({ status: "ok", period: serializePeriod(updated), school: serializeSchool(school) }, 200, request, env);
+      }
+
+      const periodIdMatch = path.match(/^\/api\/v1\/periods\/(\d+)$/);
+      if (periodIdMatch && method === "PUT") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const pid = Number(periodIdMatch[1]);
+        const target = await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(pid, school.id).first();
+        if (!target) return jsonResp({ detail: "Dönem bulunamadı." }, 404, request, env);
+        const b = await request.json();
+        const newName = String(b.name || target.name).trim();
+        if (!newName) return jsonResp({ detail: "Dönem adı boş olamaz." }, 400, request, env);
+        const newYear = b.year !== undefined ? Number(b.year) : Number(target.year);
+        const newMonthNum = b.month_num !== undefined ? Number(b.month_num) : Number(target.month_num);
+        const newMonthLabel = b.month_label !== undefined ? String(b.month_label).trim() : target.month_label;
+
+        await env.DB.prepare("UPDATE periods SET name=?, year=?, month_num=?, month_label=? WHERE id=?")
+          .bind(newName, newYear, newMonthNum, newMonthLabel, pid).run();
+
+        // Also rename Drive folder if it's a dedicated period folder (never rename school root folder!)
+        if (school.drive_connected && target.drive_folder_id && target.drive_folder_id !== school.drive_root_folder_id && newName !== target.name) {
+          try {
+            const token = await getValidDriveToken(env, school);
+            await fetch(`${DRIVE_API}/files/${target.drive_folder_id}`, {
+              method: "PATCH",
+              headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ name: newName }),
+            });
+          } catch {}
+        }
+
+        const updated = await env.DB.prepare("SELECT * FROM periods WHERE id=?").bind(pid).first();
+        return jsonResp({ status: "ok", period: serializePeriod(updated) }, 200, request, env);
+      }
+
+      if (periodIdMatch && method === "DELETE") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const pid = Number(periodIdMatch[1]);
+        const target = await env.DB.prepare("SELECT * FROM periods WHERE id=? AND school_id=?").bind(pid, school.id).first();
+        if (!target) return jsonResp({ detail: "Dönem bulunamadı." }, 404, request, env);
+
+        const totalPeriods = Number((await env.DB.prepare("SELECT COUNT(*) as c FROM periods WHERE school_id=?").bind(school.id).first())?.c || 0);
+        if (totalPeriods <= 1) {
+          return jsonResp({ detail: "Okuldaki son kalan dönem silinemez. Önce yeni bir dönem açın veya bu dönemin adını düzenleyin." }, 400, request, env);
+        }
+
+        let deleteDrive = false;
+        try {
+          const b = await request.json();
+          deleteDrive = Boolean(b?.delete_drive_folder);
+        } catch {}
+
+        // Delete receipt_files and receipt_records of this period
+        const recs = (await env.DB.prepare("SELECT id FROM receipt_records WHERE school_id=? AND period_id=?").bind(school.id, pid).all()).results || [];
+        if (recs.length) {
+          const fStmts = recs.map((r) => env.DB.prepare("DELETE FROM receipt_files WHERE record_id=?").bind(r.id));
+          for (let i = 0; i < fStmts.length; i += 50) await env.DB.batch(fStmts.slice(i, i + 50));
+          await env.DB.prepare("DELETE FROM receipt_records WHERE school_id=? AND period_id=?").bind(school.id, pid).run();
+        }
+
+        // Trash Drive period folder ONLY if requested and NOT the school root folder
+        if (deleteDrive && school.drive_connected && target.drive_folder_id && target.drive_folder_id !== school.drive_root_folder_id) {
+          try {
+            const token = await getValidDriveToken(env, school);
+            await fetch(`${DRIVE_API}/files/${target.drive_folder_id}`, {
+              method: "PATCH",
+              headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+              body: JSON.stringify({ trashed: true }),
+            });
+          } catch {}
+        }
+
+        await env.DB.prepare("DELETE FROM periods WHERE id=? AND school_id=?").bind(pid, school.id).run();
+
+        // If deleted period was active, activate the latest remaining period
+        let nextActiveId = null;
+        if (target.is_active) {
+          const nextP = await env.DB.prepare("SELECT * FROM periods WHERE school_id=? ORDER BY id DESC LIMIT 1").bind(school.id).first();
+          if (nextP) {
+            await env.DB.prepare("UPDATE periods SET is_active=1, is_archived=0 WHERE id=?").bind(nextP.id).run();
+            if (nextP.month_label) {
+              await env.DB.prepare("UPDATE schools SET active_month=? WHERE id=?").bind(nextP.month_label, school.id).run();
+            }
+            nextActiveId = nextP.id;
+          }
+        } else {
+          const curAct = await env.DB.prepare("SELECT id FROM periods WHERE school_id=? AND is_active=1 LIMIT 1").bind(school.id).first();
+          nextActiveId = curAct?.id || null;
+        }
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'DELETE_PERIOD', ?)")
+          .bind(school.id, user.full_name, user.role, `Dönem silindi: ${target.name} (${recs.length} kayıt)`).run();
+
+        return jsonResp({ status: "ok", deleted_records: recs.length, active_period_id: nextActiveId }, 200, request, env);
       }
 
       // ----- DRIVE ROUTES -----
