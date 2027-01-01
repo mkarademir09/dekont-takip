@@ -36,6 +36,7 @@ export async function renderDashboard(container, { selectedMonth, selectedPeriod
           <button type="button" class="btn btn-outline btn-sm" id="dash-auto-verify">🤖 Otomatik Kontrol</button>
           <button type="button" class="btn btn-outline btn-sm" data-mgmt="excel">📅 Dönem & Excel</button>
           <button type="button" class="btn btn-outline btn-sm" data-mgmt="assign">👨‍🏫 İşletme & Öğretmen</button>
+          <button type="button" class="btn btn-outline btn-sm" data-mgmt="approvals">⚠️ Veli / Usta Onayı</button>
           <button type="button" class="btn btn-outline btn-sm" data-mgmt="users">👥 Kullanıcılar</button>
           <button type="button" class="btn btn-outline btn-sm" data-mgmt="drive">☁️ Drive & Tablo</button>
         </div>

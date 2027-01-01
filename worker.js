@@ -583,9 +583,9 @@ async function carryOverUnpaidFromPreviousPeriod(env, schoolId, targetPeriodId, 
     return { carried_count: 0, source_period_name: "", skipped_existing: 0 };
   }
 
-  // Pull ALL unpaid/unapproved records (BEKLIYOR, EKSIK, RET) from previous period (including earlier retroactive months like Ekim!)
+  // Pull ALL unpaid/unapproved real payroll records (skip approval-only placeholders with no salary)
   const unpaid = (await env.DB.prepare(
-    "SELECT * FROM receipt_records WHERE school_id=? AND period_id=? AND status IN ('BEKLIYOR','EKSIK','RET') ORDER BY business_name ASC, student_name ASC"
+    "SELECT * FROM receipt_records WHERE school_id=? AND period_id=? AND status IN ('BEKLIYOR','EKSIK','RET') AND COALESCE(is_approval_only, 0)=0 ORDER BY business_name ASC, student_name ASC"
   ).bind(schoolId, srcPeriod.id).all()).results || [];
 
   const existingInTarget = (await env.DB.prepare(
@@ -784,6 +784,9 @@ async function ensureSchemaUpgrades(env) {
   try {
     await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN business_approval_missing INTEGER NOT NULL DEFAULT 0").run();
   } catch {}
+  try {
+    await env.DB.prepare("ALTER TABLE receipt_records ADD COLUMN is_approval_only INTEGER NOT NULL DEFAULT 0").run();
+  } catch {}
   _schemaChecked = true;
 }
 
@@ -833,7 +836,7 @@ async function broadcastSchoolNotification(env, schoolId, targetRole, title, mes
   let unsubmittedRecordsCount = 0;
 
   if (targetRole === "UNSUBMITTED_ALL" || targetRole === "UNSUBMITTED_ISLETME" || targetRole === "UNSUBMITTED_OGRETMEN") {
-    let recSql = "SELECT business_name, teacher_name FROM receipt_records WHERE school_id=? AND status IN ('BEKLIYOR','EKSIK','RET')";
+    let recSql = "SELECT business_name, teacher_name FROM receipt_records WHERE school_id=? AND status IN ('BEKLIYOR','EKSIK','RET') AND COALESCE(is_approval_only, 0)=0";
     const recBinds = [schoolId];
     if (periodId && periodId !== "ALL") {
       recSql += " AND period_id=?";
@@ -936,11 +939,15 @@ async function syncSummarySheetToDrive(env, school, monthFilter = "ALL", periodI
   const stLabels = { BEKLIYOR: "Bekliyor", KONTROL: "Kontrol Ediliyor", EKSIK: "Eksik", ONAYLANDI: "Onaylandı", RET: "Ret Edildi" };
   const csvRows = [["İŞLETME ADI", "Öğrenci ADI", "MAAŞ AYI", "ÜCRET", "Koor.Öğretmen", "Durum", "Açıklama", "Belge Sayısı", "Son İşlem Yapan", "Dönem", "İD"]];
   for (const r of recs) {
+    const isApprOnly = Boolean(r.is_approval_only) || (Boolean(r.parent_approval_missing) && Number(r.expected_amount || 0) <= 0);
+    const amountCell = isApprOnly
+      ? (r.parent_approval_missing ? "Veli Onayı Eksik" : "Usta Öğr. Onayı Eksik")
+      : Number(r.expected_amount || 0).toFixed(2).replace(".", ",");
     csvRows.push([
       r.business_name,
       r.student_name,
       r.month,
-      Number(r.expected_amount || 0).toFixed(2).replace(".", ","),
+      amountCell,
       r.teacher_name,
       stLabels[r.status] || r.status,
       r.admin_note || "",
@@ -1104,6 +1111,7 @@ async function attachSummaries(env, records) {
       ...rec,
       parent_approval_missing: Boolean(rec.parent_approval_missing),
       business_approval_missing: Boolean(rec.business_approval_missing),
+      is_approval_only: Boolean(rec.is_approval_only),
       active_file_count: active.length,
       rejected_file_count: rejected.length,
       amount_signal: hasMatch ? "MATCH" : hasMismatch ? "MISMATCH" : "UNKNOWN",
@@ -1804,7 +1812,7 @@ export default {
         const mode = String(b.mode || "replace"); // replace | fixed | percent
         const monthFilter = b.month && b.month !== "ALL" ? String(b.month) : null;
 
-        let sql = "SELECT id, expected_amount FROM receipt_records WHERE school_id=?";
+        let sql = "SELECT id, expected_amount FROM receipt_records WHERE school_id=? AND COALESCE(is_approval_only, 0)=0";
         const binds = [school.id];
         if (targetPid) { sql += " AND period_id=?"; binds.push(targetPid); }
         if (monthFilter) { sql += " AND month=?"; binds.push(monthFilter); }
@@ -1888,12 +1896,25 @@ export default {
         const adminNote = b.admin_note !== undefined ? String(b.admin_note).trim() : rec.admin_note;
         const parentMissing = b.parent_approval_missing !== undefined ? (b.parent_approval_missing ? 1 : 0) : Number(rec.parent_approval_missing || 0);
         const bizMissing = b.business_approval_missing !== undefined ? (b.business_approval_missing ? 1 : 0) : Number(rec.business_approval_missing || 0);
+        const safeAmt = isNaN(expectedAmount) ? 0 : expectedAmount;
 
+        // If this was an approval-only placeholder (0 TL) and both approval flags are now cleared with no uploaded files, remove it cleanly!
+        if (Number(rec.is_approval_only || 0) === 1 && parentMissing === 0 && bizMissing === 0 && safeAmt <= 0 && b.keep_placeholder !== true) {
+          const fCnt = Number((await env.DB.prepare("SELECT COUNT(*) as c FROM receipt_files WHERE record_id=?").bind(recId).first())?.c || 0);
+          if (fCnt === 0) {
+            await env.DB.prepare("DELETE FROM receipt_records WHERE id=?").bind(recId).run();
+            await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'CLEAR_APPROVAL', ?)")
+              .bind(school.id, user.full_name, user.role, `Onay eksik kaydı onaylandı olarak kapatıldı: ${studentName} (${businessName})`).run();
+            return jsonResp({ status: "ok", removed: true }, 200, request, env);
+          }
+        }
+
+        const nextApprOnly = safeAmt > 0 ? 0 : Number(rec.is_approval_only || 0);
         await env.DB.prepare(
-          "UPDATE receipt_records SET student_name=?, business_name=?, month=?, expected_amount=?, teacher_name=?, business_phone=?, admin_note=?, parent_approval_missing=?, business_approval_missing=?, updated_at=datetime('now') WHERE id=?"
-        ).bind(studentName, businessName, monthVal, isNaN(expectedAmount) ? 0 : expectedAmount, teacherName, bizPhone, adminNote, parentMissing, bizMissing, recId).run();
+          "UPDATE receipt_records SET student_name=?, business_name=?, month=?, expected_amount=?, teacher_name=?, business_phone=?, admin_note=?, parent_approval_missing=?, business_approval_missing=?, is_approval_only=?, updated_at=datetime('now') WHERE id=?"
+        ).bind(studentName, businessName, monthVal, safeAmt, teacherName, bizPhone, adminNote, parentMissing, bizMissing, nextApprOnly, recId).run();
         await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'EDIT_RECORD', ?)")
-          .bind(school.id, recId, user.full_name, user.role, `Kayıt güncellendi: ${studentName} • ${monthVal} • ${expectedAmount} TL`).run();
+          .bind(school.id, recId, user.full_name, user.role, `Kayıt güncellendi: ${studentName} • ${monthVal} • ${safeAmt} TL`).run();
 
         const updated = await env.DB.prepare("SELECT * FROM receipt_records WHERE id=?").bind(recId).first();
         return jsonResp({ status: "ok", record: (await attachSummaries(env, [updated]))[0] }, 200, request, env);
@@ -2573,17 +2594,57 @@ export default {
           : activePeriod;
         const targetPid = targetPeriod?.id || null;
         const flagged = (await env.DB.prepare(
-          "SELECT id, student_name, business_name, teacher_name, month, parent_approval_missing, business_approval_missing FROM receipt_records WHERE school_id=? AND period_id=? AND (parent_approval_missing=1 OR business_approval_missing=1) ORDER BY student_name ASC"
+          "SELECT id, student_name, business_name, teacher_name, month, expected_amount, parent_approval_missing, business_approval_missing, is_approval_only FROM receipt_records WHERE school_id=? AND period_id=? AND (parent_approval_missing=1 OR business_approval_missing=1) ORDER BY student_name ASC"
         ).bind(school.id, targetPid).all()).results || [];
         return jsonResp({
           period_id: targetPid,
           period_name: targetPeriod?.name || "",
           items: flagged.map((r) => ({
             ...r,
+            expected_amount: Number(r.expected_amount || 0),
             parent_approval_missing: Boolean(r.parent_approval_missing),
             business_approval_missing: Boolean(r.business_approval_missing),
+            is_approval_only: Boolean(r.is_approval_only),
           })),
         }, 200, request, env);
+      }
+
+      if (path === "/api/v1/admin/approvals/clear-all" && method === "POST") {
+        if (!isAdmin) return jsonResp({ detail: "Yetkisiz" }, 403, request, env);
+        const b = await request.json().catch(() => ({}));
+        const kind = String(b.kind || "parent"); // parent | business | all
+        const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
+        const targetPeriod = (b.period_id && /^\d+$/.test(String(b.period_id)))
+          ? (periods.find((p) => p.id === Number(b.period_id)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+
+        const targetRecs = (await env.DB.prepare(
+          "SELECT id, expected_amount, parent_approval_missing, business_approval_missing, is_approval_only FROM receipt_records WHERE school_id=? AND period_id=? AND (parent_approval_missing=1 OR business_approval_missing=1 OR is_approval_only=1)"
+        ).bind(school.id, targetPid).all()).results || [];
+        const filesRes = (await env.DB.prepare("SELECT DISTINCT record_id FROM receipt_files WHERE school_id=?").bind(school.id).all()).results || [];
+        const hasFilesSet = new Set(filesRes.map((f) => Number(f.record_id)));
+
+        const stmts = [];
+        let clearedFlags = 0;
+        let removedPlaceholders = 0;
+        for (const r of targetRecs) {
+          const nextP = (kind === "parent" || kind === "all") ? 0 : Number(r.parent_approval_missing || 0);
+          const nextB = (kind === "business" || kind === "all") ? 0 : Number(r.business_approval_missing || 0);
+          if (Number(r.is_approval_only || 0) === 1 && nextP === 0 && nextB === 0 && Number(r.expected_amount || 0) <= 0 && !hasFilesSet.has(Number(r.id))) {
+            stmts.push(env.DB.prepare("DELETE FROM receipt_records WHERE id=?").bind(r.id));
+            removedPlaceholders++;
+          } else if (nextP !== Number(r.parent_approval_missing || 0) || nextB !== Number(r.business_approval_missing || 0)) {
+            stmts.push(env.DB.prepare("UPDATE receipt_records SET parent_approval_missing=?, business_approval_missing=?, updated_at=datetime('now') WHERE id=?").bind(nextP, nextB, r.id));
+            clearedFlags++;
+          }
+        }
+        for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+
+        await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'CLEAR_APPROVALS', ?)")
+          .bind(school.id, user.full_name, user.role, `${kind === "business" ? "Usta öğretici" : kind === "all" ? "Tüm" : "Veli"} onay eksik kayıtları geri alındı (${clearedFlags} işaret temizlendi, ${removedPlaceholders} eklenen satır silindi).`).run();
+
+        return jsonResp({ status: "ok", kind, cleared_flags: clearedFlags, removed_placeholders: removedPlaceholders }, 200, request, env);
       }
 
       if (path === "/api/v1/admin/sync-approvals" && method === "POST") {
@@ -2592,55 +2653,181 @@ export default {
         const kind = String(b.kind || "parent"); // "parent" | "business"
         const col = kind === "business" ? "business_approval_missing" : "parent_approval_missing";
         const clearOthers = Boolean(b.clear_others);
+        const createMissing = b.create_missing !== false; // default true: add non-payroll approval-missing students into this period!
+        const autoCreateAccounts = b.auto_create_accounts !== false;
         const entries = Array.isArray(b.entries) ? b.entries : [];
 
         const { periods, activePeriod } = await ensureSchoolPeriods(env, school);
-        const targetPid = (b.period_id && /^\d+$/.test(String(b.period_id)))
-          ? Number(b.period_id)
-          : activePeriod?.id;
+        const targetPeriod = (b.period_id && /^\d+$/.test(String(b.period_id)))
+          ? (periods.find((p) => p.id === Number(b.period_id)) || activePeriod)
+          : activePeriod;
+        const targetPid = targetPeriod?.id || null;
+        const defaultMonth = String(b.month_label || targetPeriod?.month_label || school.active_month || "Aralık").trim();
 
         const targetRecs = (await env.DB.prepare(
-          "SELECT id, student_name, business_name, parent_approval_missing, business_approval_missing FROM receipt_records WHERE school_id=? AND period_id=?"
+          "SELECT id, student_name, business_name, teacher_name, expected_amount, parent_approval_missing, business_approval_missing, is_approval_only FROM receipt_records WHERE school_id=? AND period_id=?"
         ).bind(school.id, targetPid).all()).results || [];
+
+        // Canonical teacher names & business phone / teacher fallback history
+        const allUsers = (await env.DB.prepare("SELECT id, username, full_name, related_name, role FROM users WHERE school_id=?").bind(school.id).all()).results || [];
+        const teacherCanonMap = new Map();
+        const exUnames = new Set();
+        const exBizRel = new Set();
+        const exTchRel = new Set();
+        for (const u of allUsers) {
+          exUnames.add(u.username.toLowerCase());
+          const rk = trNormKey(u.related_name || u.full_name);
+          if (u.role === "OGRETMEN") {
+            exTchRel.add(rk);
+            if (!teacherCanonMap.has(rk)) teacherCanonMap.set(rk, (u.related_name || u.full_name).trim());
+          } else if (u.role === "ISLETME") {
+            exBizRel.add(rk);
+          }
+        }
+
+        const hist = (await env.DB.prepare(
+          "SELECT business_name, teacher_name, business_phone FROM receipt_records WHERE school_id=? AND (teacher_name!='' OR business_phone!='') ORDER BY id DESC"
+        ).bind(school.id).all()).results || [];
+        const bizTeacherHist = new Map();
+        const bizPhoneHist = new Map();
+        for (const h of hist) {
+          const bk = trNormKey(h.business_name);
+          if (h.teacher_name && !bizTeacherHist.has(bk)) bizTeacherHist.set(bk, teacherCanonMap.get(trNormKey(h.teacher_name)) || h.teacher_name.trim());
+          if (h.business_phone && !bizPhoneHist.has(bk)) bizPhoneHist.set(bk, h.business_phone.trim());
+        }
 
         const matchedRecIds = new Set();
         const unmatchedNames = [];
+        const toInsert = [];
+        const insertedKeys = new Set();
+        const newBizNames = new Set();
+        const newTchNames = new Set();
 
         for (const item of entries) {
-          const sNorm = trNormKey(typeof item === "string" ? item : item.student_name);
-          const bNorm = typeof item === "object" && item.business_name ? trNormKey(item.business_name) : "";
+          const rawStu = String(typeof item === "string" ? item : item.student_name || "").replace(/\s+/g, " ").trim();
+          const rawBiz = String(typeof item === "object" ? item.business_name || "" : "").replace(/\s+/g, " ").trim();
+          const rawTch = String(typeof item === "object" ? item.teacher_name || "" : "").replace(/\s+/g, " ").trim();
+          const sNorm = trNormKey(rawStu);
+          const bNorm = trNormKey(rawBiz);
           if (!sNorm) continue;
+
           const hits = targetRecs.filter((r) => {
             if (trNormKey(r.student_name) !== sNorm) return false;
             if (bNorm && trNormKey(r.business_name) !== bNorm) return false;
             return true;
           });
-          if (hits.length === 0) {
-            unmatchedNames.push(typeof item === "string" ? item : item.student_name);
-          } else {
+
+          if (hits.length > 0) {
             for (const h of hits) matchedRecIds.add(h.id);
+          } else if (createMissing && rawBiz) {
+            const insKey = `${bNorm}|${sNorm}`;
+            if (insertedKeys.has(insKey)) continue;
+            insertedKeys.add(insKey);
+            const resolvedTeacher = (rawTch ? (teacherCanonMap.get(trNormKey(rawTch)) || rawTch) : "") || bizTeacherHist.get(bNorm) || "";
+            const resolvedPhone = bizPhoneHist.get(bNorm) || "";
+            toInsert.push({
+              business_name: rawBiz,
+              student_name: rawStu,
+              teacher_name: resolvedTeacher,
+              business_phone: resolvedPhone,
+            });
+            newBizNames.add(rawBiz);
+            if (resolvedTeacher) newTchNames.add(resolvedTeacher);
+          } else {
+            unmatchedNames.push(rawStu);
           }
         }
 
+        const filesRes = clearOthers
+          ? ((await env.DB.prepare("SELECT DISTINCT record_id FROM receipt_files WHERE school_id=?").bind(school.id).all()).results || [])
+          : [];
+        const hasFilesSet = new Set(filesRes.map((f) => Number(f.record_id)));
+
         const stmts = [];
         let clearedCount = 0;
+        let removedPlaceholderCount = 0;
+
         for (const r of targetRecs) {
           const shouldFlag = matchedRecIds.has(r.id) ? 1 : (clearOthers ? 0 : Number(r[col] || 0));
-          if (shouldFlag !== Number(r[col] || 0)) {
+          const otherCol = kind === "business" ? "parent_approval_missing" : "business_approval_missing";
+          const otherVal = Number(r[otherCol] || 0);
+
+          if (shouldFlag === 0 && Number(r[col] || 0) === 1 && Number(r.is_approval_only || 0) === 1 && otherVal === 0 && Number(r.expected_amount || 0) <= 0 && !hasFilesSet.has(Number(r.id))) {
+            stmts.push(env.DB.prepare("DELETE FROM receipt_records WHERE id=?").bind(r.id));
+            removedPlaceholderCount++;
+          } else if (shouldFlag !== Number(r[col] || 0)) {
             if (shouldFlag === 0) clearedCount++;
             stmts.push(env.DB.prepare(`UPDATE receipt_records SET ${col}=?, updated_at=datetime('now') WHERE id=?`).bind(shouldFlag, r.id));
           }
         }
+
+        for (const ins of toInsert) {
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO receipt_records
+               (school_id, period_id, business_name, student_name, month, expected_amount, teacher_name, business_phone, status, admin_note, external_id, parent_approval_missing, business_approval_missing, is_approval_only)
+               VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'BEKLIYOR', '', 'APPROVAL_ONLY', ?, ?, 1)`
+            ).bind(
+              school.id,
+              targetPid,
+              ins.business_name,
+              ins.student_name,
+              defaultMonth,
+              ins.teacher_name,
+              ins.business_phone,
+              kind === "parent" ? 1 : 0,
+              kind === "business" ? 1 : 0
+            )
+          );
+        }
+
         for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
 
+        // Auto-create login accounts for brand-new businesses/teachers from approval list so they can log in immediately
+        let createdUsers = 0;
+        if (autoCreateAccounts && (newBizNames.size > 0 || newTchNames.size > 0)) {
+          const defHash = await hashPassword("123456");
+          const uStmts = [];
+          for (const bName of newBizNames) {
+            const bk = trNormKey(bName);
+            if (exBizRel.has(bk)) continue;
+            let uname = slugUsername(bName), idx = 2;
+            while (exUnames.has(uname)) uname = `${slugUsername(bName).slice(0, 24)}${idx++}`;
+            exUnames.add(uname);
+            exBizRel.add(bk);
+            uStmts.push(
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'ISLETME', 1)")
+                .bind(school.id, uname, defHash, bName, bName)
+            );
+            createdUsers++;
+          }
+          for (const tName of newTchNames) {
+            const tk = trNormKey(tName);
+            if (exTchRel.has(tk)) continue;
+            let uname = slugUsername(tName), idx = 2;
+            while (exUnames.has(uname)) uname = `${slugUsername(tName).slice(0, 24)}${idx++}`;
+            exUnames.add(uname);
+            exTchRel.add(tk);
+            uStmts.push(
+              env.DB.prepare("INSERT INTO users (school_id, username, password_hash, full_name, related_name, role, must_change_password) VALUES (?, ?, ?, ?, ?, 'OGRETMEN', 1)")
+                .bind(school.id, uname, defHash, tName, tName)
+            );
+            createdUsers++;
+          }
+          for (let i = 0; i < uStmts.length; i += 40) await env.DB.batch(uStmts.slice(i, i + 40));
+        }
+
         await env.DB.prepare("INSERT INTO audit_logs (school_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, 'SYNC_APPROVALS', ?)")
-          .bind(school.id, user.full_name, user.role, `${kind === "business" ? "İşletme" : "Veli"} onayı eksik listesi güncellendi: ${matchedRecIds.size} kayıt işaretlendi${clearedCount ? `, ${clearedCount} temizlendi` : ""}.`).run();
+          .bind(school.id, user.full_name, user.role, `${kind === "business" ? "Usta öğretici" : "Veli"} onayı eksik listesi güncellendi: ${matchedRecIds.size} mevcut kayıt işaretlendi, ${toInsert.length} yeni öğrenci döneme eklendi${clearedCount ? `, ${clearedCount} temizlendi` : ""}${removedPlaceholderCount ? `, ${removedPlaceholderCount} onaylanan satır kaldırıldı` : ""}.`).run();
 
         return jsonResp({
           status: "ok",
           kind,
           matched_count: matchedRecIds.size,
+          created_count: toInsert.length,
           cleared_count: clearedCount,
+          removed_placeholder_count: removedPlaceholderCount,
+          created_users: createdUsers,
           unmatched_names: unmatchedNames,
         }, 200, request, env);
       }
@@ -2834,7 +3021,7 @@ export default {
 
         // Match duplicates ONLY within this period so retroactive months stay in this period & re-uploads optimize deltas!
         const existingRecs = (await env.DB.prepare(
-          "SELECT id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note FROM receipt_records WHERE school_id=? AND period_id=?"
+          "SELECT id, business_name, student_name, month, expected_amount, teacher_name, status, admin_note, is_approval_only FROM receipt_records WHERE school_id=? AND period_id=?"
         ).bind(school.id, targetPid).all()).results || [];
         const idxMap = new Map(existingRecs.map((r) => [`${trNormKey(r.business_name)}|${trNormKey(r.student_name)}|${trNormKey(r.month)}`, r]));
 
@@ -2865,17 +3052,19 @@ export default {
             const tchChanged = finalTeacher !== (ex.teacher_name || "");
             const stChanged = Boolean(b.overwrite_status) && (r.status || "BEKLIYOR") !== ex.status;
 
-            if (amtChanged || tchChanged || stChanged) {
+            const wasApprOnly = Number(ex.is_approval_only || 0) === 1;
+            if (amtChanged || tchChanged || stChanged || (wasApprOnly && amt > 0)) {
               if (b.overwrite_status) {
                 stmts.push(
-                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, updated_at=datetime('now') WHERE id=?")
-                    .bind(amt, finalTeacher, r.status || "BEKLIYOR", r.admin_note || "", ex.id)
+                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, status=?, admin_note=?, is_approval_only=0, parent_approval_missing=CASE WHEN ?>0 THEN 0 ELSE parent_approval_missing END, updated_at=datetime('now') WHERE id=?")
+                    .bind(amt, finalTeacher, r.status || "BEKLIYOR", r.admin_note || "", amt, ex.id)
                 );
               } else {
                 // Preserve existing status (ONAYLANDI/KONTROL/EKSIK/RET) and uploaded files!
+                // If this row was previously an approval-only placeholder and now has a real payroll amount, promote it automatically!
                 stmts.push(
-                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, updated_at=datetime('now') WHERE id=?")
-                    .bind(amt, finalTeacher, ex.id)
+                  env.DB.prepare("UPDATE receipt_records SET expected_amount=?, teacher_name=?, is_approval_only=CASE WHEN ?>0 THEN 0 ELSE is_approval_only END, parent_approval_missing=CASE WHEN ? AND ?>0 THEN 0 ELSE parent_approval_missing END, updated_at=datetime('now') WHERE id=?")
+                    .bind(amt, finalTeacher, amt, wasApprOnly ? 1 : 0, amt, ex.id)
                 );
               }
               updatedRecords++;

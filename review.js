@@ -427,6 +427,7 @@ export function createReviewController({
 
     listEl.innerHTML = list
       .map((r) => {
+        const isApprOnly = Boolean(r.is_approval_only || (r.parent_approval_missing && Number(r.expected_amount || 0) <= 0));
         const sel = r.id === state.selectedRecordId ? "selected" : "";
         const stCls = `st-${r.status || "BEKLIYOR"}`;
         const signal = r.auto_ready
@@ -444,7 +445,11 @@ export function createReviewController({
                 ${r.parent_approval_missing ? `<span class="approval-alert-pill sm">- Veli onayı eksik !</span>` : ""}
                 ${r.business_approval_missing ? `<span class="approval-alert-pill sm biz">- Usta öğretici onayı eksik !</span>` : ""}
               </div>
-              <span class="queue-amount">${formatTL(r.expected_amount)}</span>
+              ${
+                isApprOnly
+                  ? `<span class="approval-alert-pill sm ${r.parent_approval_missing ? "" : "biz"}">${r.parent_approval_missing ? "Veli onayı eksik !" : "Usta öğr. onayı eksik !"}</span>`
+                  : `<span class="queue-amount">${formatTL(r.expected_amount)}</span>`
+              }
             </div>
             <div class="queue-biz">🏢 ${esc(r.business_name)}</div>
             <div class="queue-meta">
@@ -555,7 +560,11 @@ export function createReviewController({
             ${rec.business_approval_missing ? `<span class="approval-alert-pill sm biz">- Usta öğretici onayı eksik !</span>` : ""}
           </h2>
           <div class="viewer-sub">
-            🏢 <strong>${esc(rec.business_name)}</strong> • 📅 ${esc(rec.month)} • 💰 <strong>${formatTL(rec.expected_amount)}</strong> • 👨‍🏫 ${esc(rec.teacher_name || "-")}
+            🏢 <strong>${esc(rec.business_name)}</strong> • 📅 ${esc(rec.month)} • ${
+              rec.is_approval_only || (rec.parent_approval_missing && Number(rec.expected_amount || 0) <= 0)
+                ? `<span class="approval-alert-pill sm ${rec.parent_approval_missing ? "" : "biz"}">${rec.parent_approval_missing ? "⚠️ Veli onayı eksik !" : "🛠️ Usta öğretici onayı eksik !"}</span>`
+                : `💰 <strong>${formatTL(rec.expected_amount)}</strong>`
+            } • 👨‍🏫 ${esc(rec.teacher_name || "-")}
           </div>
         </div>
         <div class="viewer-tabs">

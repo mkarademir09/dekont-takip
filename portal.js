@@ -251,7 +251,11 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       lines.push(`\n🏢 *${biz}*`);
       for (const r of items) {
         const notePart = r.admin_note ? ` — Not: ${r.admin_note}` : "";
-        lines.push(`  ${idx++}. ${r.student_name} (${r.month}) | ${formatTL(r.expected_amount)} | ${stIcons[r.status] || r.status}${notePart}`);
+        const isApprOnly = Boolean(r.is_approval_only || (r.parent_approval_missing && Number(r.expected_amount || 0) <= 0));
+        const amtText = isApprOnly
+          ? (r.parent_approval_missing ? "⚠️ Veli onayı eksik" : "🛠️ Usta öğretici onayı eksik")
+          : formatTL(r.expected_amount);
+        lines.push(`  ${idx++}. ${r.student_name} (${r.month}) | ${amtText} | ${stIcons[r.status] || r.status}${notePart}`);
       }
     }
     const shareLink = `${window.location.origin}${window.location.pathname}?school=${encodeURIComponent(user.school?.code || "")}`;
@@ -605,15 +609,19 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               : `<div class="portal-grid">
                   ${list
                     .map((r) => {
+                      const isApprOnly = Boolean(r.is_approval_only || (r.parent_approval_missing && Number(r.expected_amount || 0) <= 0));
+                      const primaryApprKind = r.parent_approval_missing ? "parent" : "business";
                       const cls =
-                        r.status === "EKSIK"
+                        isApprOnly
+                          ? "rejected"
+                          : r.status === "EKSIK"
                           ? "needs-action"
                           : r.status === "RET"
                           ? "rejected"
                           : r.status === "ONAYLANDI"
                           ? "approved"
                           : "";
-                      const canUpload = state.submissionOpen && r.status !== "ONAYLANDI";
+                      const canUpload = !isApprOnly && state.submissionOpen && r.status !== "ONAYLANDI";
                       return `
                         <div class="student-card ${cls}" data-card-id="${r.id}">
                           <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
@@ -625,13 +633,17 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                               </div>
                               <div style="font-size:12.5px; color:var(--text-muted); margin-top:2px;">🏢 ${esc(r.business_name)}</div>
                             </div>
-                            ${statusBadge(r.status)}
+                            ${isApprOnly ? `<span class="badge badge-RET">Onay Eksik</span>` : statusBadge(r.status)}
                           </div>
 
-                          <div style="display:flex; justify-content:space-between; font-size:13px; background:var(--surface-alt); padding:8px 10px; border-radius:8px;">
+                          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:13px; background:var(--surface-alt); padding:8px 10px; border-radius:8px;">
                             <span>📅 <strong>${esc(r.month)}</strong></span>
-                            <span>💰 <strong>${formatTL(r.expected_amount)}</strong></span>
-                            <span>📎 ${r.active_file_count} belge</span>
+                            ${
+                              isApprOnly
+                                ? `<button type="button" class="approval-alert-pill ${primaryApprKind === "business" ? "biz" : ""}" data-approval-rec="${r.id}" data-approval-kind="${primaryApprKind}" title="Detay ve onay linki için tıklayın">${r.parent_approval_missing ? "⚠️ Veli onayı eksik !" : "🛠️ Usta öğretici onayı eksik !"}</button>`
+                                : `<span>💰 <strong>${formatTL(r.expected_amount)}</strong></span>`
+                            }
+                            <span>${isApprOnly ? "🚫 Maaş hesaplanmadı" : `📎 ${r.active_file_count} belge`}</span>
                           </div>
 
                           ${r.admin_note ? `<div class="card-note-box">💬 İdare Notu: ${esc(r.admin_note)}</div>` : ""}
@@ -643,7 +655,9 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                                 : ""
                             }
                             ${
-                              canUpload && state.sharedFiles.length > 0
+                              isApprOnly
+                                ? `<button type="button" class="btn btn-outline btn-sm" style="flex:1; border-color:#fca5a5; color:#b91c1c; font-weight:700;" data-approval-rec="${r.id}" data-approval-kind="${primaryApprKind}">⚠️ ${r.parent_approval_missing ? "Veli Onayı Eksik — Detay & Link" : "Usta Öğr. Onayı Eksik — Detay & Link"}</button>`
+                                : canUpload && state.sharedFiles.length > 0
                                 ? `<button type="button" class="btn btn-success btn-sm" style="flex:1;" data-send-shared="${r.id}">🚀 Paylaşılanı Gönder</button>`
                                 : canUpload
                                 ? `<label class="btn btn-primary btn-sm" style="flex:1; cursor:pointer;">
