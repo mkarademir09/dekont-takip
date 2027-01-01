@@ -402,8 +402,9 @@ async function openSharedAssignModal(filesList) {
 
 function renderAdminShell() {
   const school = currentUser.school;
+  const isReviewSec = ["KONTROL", "EKSIK", "BEKLIYOR", "ONAYLANDI", "RET", "ALL"].includes(activeSection);
   appRoot.innerHTML = `
-    <div class="admin-shell">
+    <div class="admin-shell ${isReviewSec ? "mobile-in-review" : ""}">
       <header class="admin-header">
         <div class="admin-header-top">
           <div class="portal-brand" id="rail-home" style="cursor:pointer;" title="Genel Özet">
@@ -448,7 +449,7 @@ function renderAdminShell() {
       </header>
 
       <nav class="admin-nav-bar" aria-label="İdare Menü">
-        <button class="admin-tab ${activeSection === "DASHBOARD" ? "active" : ""}" data-sec="DASHBOARD">
+        <button class="admin-tab mobile-hide-tab ${activeSection === "DASHBOARD" ? "active" : ""}" data-sec="DASHBOARD">
           <span>📊</span><span>Özet</span>
         </button>
         <button class="admin-tab ${activeSection === "KONTROL" ? "active" : ""}" data-sec="KONTROL">
@@ -475,12 +476,35 @@ function renderAdminShell() {
           <span>📋</span><span>Tümü</span>
           <span class="tab-badge" id="badge-ALL">${counts.ALL || 0}</span>
         </button>
-        <button class="admin-tab ${activeSection === "MANAGEMENT" ? "active" : ""}" data-sec="MANAGEMENT">
+        <button class="admin-tab mobile-hide-tab ${activeSection === "MANAGEMENT" ? "active" : ""}" data-sec="MANAGEMENT">
           <span>⚙️</span><span>Yönetim</span>
         </button>
       </nav>
 
       <div id="admin-content" class="admin-content"></div>
+
+      <nav class="admin-mobile-bottom-nav" aria-label="Mobil Alt Menü">
+        <button type="button" class="mobile-nav-item ${activeSection === "DASHBOARD" ? "active" : ""}" data-sec="DASHBOARD">
+          <span class="mnav-ico">📊</span>
+          <span class="mnav-lbl">Özet</span>
+        </button>
+        <button type="button" class="mobile-nav-item ${activeSection === "KONTROL" ? "active" : ""}" data-sec="KONTROL">
+          <span class="mnav-ico">🔎<span class="mnav-badge hot" id="m-badge-KONTROL" style="display:${(counts.KONTROL || 0) > 0 ? "inline-flex" : "none"};">${counts.KONTROL || 0}</span></span>
+          <span class="mnav-lbl">Kontrol</span>
+        </button>
+        <button type="button" class="mobile-nav-item ${activeSection === "EKSIK" || activeSection === "RET" ? "active" : ""}" data-sec="EKSIK">
+          <span class="mnav-ico">⚠️<span class="mnav-badge warn" id="m-badge-EKSIK" style="display:${(counts.EKSIK || 0) > 0 ? "inline-flex" : "none"};">${counts.EKSIK || 0}</span></span>
+          <span class="mnav-lbl">Eksikler</span>
+        </button>
+        <button type="button" class="mobile-nav-item ${activeSection === "ALL" || activeSection === "BEKLIYOR" || activeSection === "ONAYLANDI" ? "active" : ""}" data-sec="ALL">
+          <span class="mnav-ico">📋</span>
+          <span class="mnav-lbl">Liste</span>
+        </button>
+        <button type="button" class="mobile-nav-item ${activeSection === "MANAGEMENT" ? "active" : ""}" data-sec="MANAGEMENT">
+          <span class="mnav-ico">⚙️</span>
+          <span class="mnav-lbl">Yönetim</span>
+        </button>
+      </nav>
     </div>
   `;
 
@@ -706,16 +730,36 @@ function openAutoVerifyModal() {
 function updateRailBadges(newCounts) {
   counts = { ...counts, ...newCounts };
   for (const key of ["KONTROL", "EKSIK", "BEKLIYOR", "ONAYLANDI", "RET", "ALL"]) {
+    const val = counts[key] || 0;
     const el = document.getElementById(`badge-${key}`);
-    if (el) el.textContent = counts[key] || 0;
+    if (el) el.textContent = val;
+    const mel = document.getElementById(`m-badge-${key}`);
+    if (mel) {
+      mel.textContent = val > 99 ? "99+" : val;
+      mel.style.display = val > 0 ? "inline-flex" : "none";
+    }
   }
 }
 
 function switchSection(sec) {
   activeSection = sec;
-  appRoot.querySelectorAll("[data-sec]").forEach((btn) => {
+  document.body.classList.remove("mobile-viewer-open");
+  const shell = appRoot.querySelector(".admin-shell");
+  if (shell) {
+    shell.classList.toggle("mobile-in-review", ["KONTROL", "EKSIK", "BEKLIYOR", "ONAYLANDI", "RET", "ALL"].includes(sec));
+  }
+  appRoot.querySelectorAll(".admin-tab[data-sec]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.sec === sec);
   });
+  appRoot.querySelectorAll(".mobile-nav-item[data-sec]").forEach((btn) => {
+    const ds = btn.dataset.sec;
+    const isAct =
+      ds === sec ||
+      (ds === "EKSIK" && sec === "RET") ||
+      (ds === "ALL" && (sec === "BEKLIYOR" || sec === "ONAYLANDI"));
+    btn.classList.toggle("active", isAct);
+  });
+  if (window.innerWidth <= 768) window.scrollTo({ top: 0, behavior: "instant" });
   loadActiveSection();
 }
 

@@ -1448,3 +1448,319 @@ button {
   padding: 2px 7px;
   margin-left: 4px;
 }
+
+/* ============ DEDICATED MOBILE ADMIN APP UI (<= 768px ONLY — DESKTOP UNTOUCHED!) ============ */
+.admin-mobile-bottom-nav {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .admin-shell {
+    padding-bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Compact, native-app style sticky mobile top bar */
+  .admin-header {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding: 9px 12px;
+    gap: 8px;
+  }
+  .admin-header-top {
+    gap: 8px;
+  }
+  .admin-header .portal-logo {
+    width: 30px;
+    height: 30px;
+  }
+  .admin-school-sub {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .admin-header .portal-actions {
+    gap: 5px;
+  }
+  .admin-header .portal-actions .btn-sm {
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .admin-status-strip {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .admin-period-select {
+    grid-column: 1 / -1;
+    max-width: 100%;
+    width: 100%;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    border-radius: 10px;
+  }
+  .status-toggle-pill, .admin-pill {
+    justify-content: center;
+    padding: 6px 10px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  .admin-role-tag {
+    display: none;
+  }
+
+  /* On Dashboard & Management, hide top 8-tab bar on phone (bottom nav replaces it cleanly!) */
+  .admin-shell:not(.mobile-in-review) .admin-nav-bar {
+    display: none;
+  }
+  /* On Review tabs, show sleek queue status pills strip only */
+  .admin-shell.mobile-in-review .admin-nav-bar {
+    padding: 8px 10px;
+    gap: 6px;
+    background: #f8fafc;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+  .admin-tab.mobile-hide-tab {
+    display: none;
+  }
+  .admin-tab {
+    padding: 7px 11px;
+    font-size: 12.5px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+  }
+  .admin-tab.active {
+    background: var(--primary);
+    color: #ffffff;
+    border-color: var(--primary);
+  }
+  .admin-tab.active .tab-badge {
+    background: rgba(255, 255, 255, 0.26);
+    color: #ffffff;
+  }
+
+  /* Native fixed bottom tab bar */
+  .admin-mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.08);
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .mobile-nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 5px 2px;
+    border: none;
+    background: transparent;
+    color: #64748b;
+    border-radius: 10px;
+    font-weight: 700;
+    transition: background 0.14s, color 0.14s;
+  }
+  .mobile-nav-item.active {
+    color: var(--primary);
+    background: var(--primary-soft);
+  }
+  .mnav-ico {
+    position: relative;
+    font-size: 19px;
+    line-height: 1.1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .mnav-lbl {
+    font-size: 10.5px;
+    line-height: 1.1;
+    letter-spacing: -0.1px;
+  }
+  .mnav-badge {
+    position: absolute;
+    top: -5px;
+    right: -12px;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    color: #fff;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  }
+  .mnav-badge.hot { background: #ef4444; }
+  .mnav-badge.warn { background: #f59e0b; }
+
+  /* Dashboard & Management mobile polish */
+  .page-scroll {
+    padding: 12px 12px 24px;
+  }
+  .quick-action-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .quick-action-bar::-webkit-scrollbar { display: none; }
+  .quick-action-bar .btn { flex-shrink: 0; white-space: nowrap; }
+
+  .mgmt-header-row {
+    gap: 10px !important;
+    margin-bottom: 12px !important;
+  }
+  .mgmt-header-row h2 {
+    font-size: 17px !important;
+  }
+  .mgmt-header-row p {
+    display: none;
+  }
+  .mgmt-subtabs {
+    width: 100%;
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .mgmt-subtabs::-webkit-scrollbar { display: none; }
+  .mgmt-subtabs .btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    border-radius: 999px;
+  }
+  .np-grid {
+    grid-template-columns: 1fr 1fr !important;
+  }
+  .np-grid > div:last-child {
+    grid-column: 1 / -1;
+  }
+
+  /* Touch-friendly Review Queue Cards on phone */
+  .queue-filters {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .queue-list {
+    padding: 8px 10px 18px;
+    gap: 8px;
+  }
+  .queue-item {
+    padding: 12px 13px;
+    border-radius: 12px;
+  }
+  .queue-student {
+    font-size: 14.5px;
+  }
+
+  /* Full-Screen Native Document Inspector when tapping a student on phone! */
+  body.mobile-viewer-open .admin-header,
+  body.mobile-viewer-open .admin-nav-bar,
+  body.mobile-viewer-open .admin-mobile-bottom-nav {
+    display: none !important;
+  }
+  body.mobile-viewer-open .admin-shell {
+    padding-bottom: 0;
+    min-height: 100dvh;
+  }
+  .review-workspace.mobile-detail-open .viewer-pane {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  .mobile-review-bar {
+    position: sticky;
+    top: 0;
+    z-index: 35;
+    background: #0f172a;
+    color: #ffffff;
+    padding: 10px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    justify-content: space-between;
+    align-items: center;
+  }
+  .mobile-review-bar .btn-outline {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .mobile-review-bar span {
+    color: #e2e8f0 !important;
+  }
+  .viewer-header {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .viewer-student-info h2 {
+    font-size: 16px;
+  }
+  .viewer-tabs {
+    width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .viewer-tabs::-webkit-scrollbar { display: none; }
+  .viewer-tabs > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .viewer-stage {
+    min-height: 48vh;
+  }
+  .action-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+  }
+  .quick-notes {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+  .quick-notes::-webkit-scrollbar { display: none; }
+  .note-chip { flex-shrink: 0; white-space: nowrap; }
+  .action-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .action-row .input {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  #act-approve {
+    grid-column: 1 / -1;
+    padding: 11px 14px;
+    font-size: 14.5px;
+  }
+  #act-restore {
+    grid-column: 1 / -1;
+    padding: 11px 14px;
+  }
+}

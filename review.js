@@ -94,6 +94,10 @@ export function createReviewController({
     state.zoom = 1;
     state.rotation = 0;
     rootEl?.querySelector(".review-workspace")?.classList.add("mobile-detail-open");
+    if (isMobileViewport()) {
+      document.body.classList.add("mobile-viewer-open");
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
     renderQueueSelection();
     renderViewerPane();
 
@@ -665,6 +669,7 @@ export function createReviewController({
     pane.querySelector("#btn-mobile-back")?.addEventListener("click", () => {
       state.mobileDetailOpen = false;
       rootEl?.querySelector(".review-workspace")?.classList.remove("mobile-detail-open");
+      document.body.classList.remove("mobile-viewer-open");
     });
     pane.querySelector("#btn-mobile-prev")?.addEventListener("click", () => stepRecord(-1));
     pane.querySelector("#btn-mobile-next")?.addEventListener("click", () => stepRecord(1));

@@ -89,12 +89,12 @@ export async function renderManagement(container, { user, months, periods = [], 
   async function draw() {
     container.innerHTML = `
       <div class="page-scroll">
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
+        <div class="mgmt-header-row" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:18px;">
           <div>
             <h2 style="font-size:21px; font-weight:800;">Yönetim, Excel & Okul Ayarları</h2>
             <p style="font-size:13px; color:var(--text-muted);">Mevcut Excel listenizi içeri aktarın, rapor/ZIP indirin, öğretmen ve işletme hesaplarını tek tıkla oluşturun.</p>
           </div>
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <div class="mgmt-subtabs" style="display:flex; gap:6px; flex-wrap:wrap;">
             <button class="btn ${subTab === "excel" ? "btn-primary" : "btn-outline"}" data-mtab="excel">📅 Dönem & Excel</button>
             <button class="btn ${subTab === "assign" ? "btn-primary" : "btn-outline"}" data-mtab="assign">👨‍🏫 İşletme & Öğretmen</button>
             <button class="btn ${subTab === "approvals" ? "btn-primary" : "btn-outline"}" data-mtab="approvals">⚠️ Veli / Usta Öğr. Onayı</button>
@@ -1014,7 +1014,7 @@ export async function renderManagement(container, { user, months, periods = [], 
         </div>
 
         <form id="new-period-form" style="background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:14px;">
-          <div style="display:grid; grid-template-columns:110px 150px 1fr; gap:10px; margin-bottom:10px;">
+          <div class="np-grid" style="display:grid; grid-template-columns:110px 150px 1fr; gap:10px; margin-bottom:10px;">
             <div>
               <label class="form-label">Yıl</label>
               <select class="select" name="year" id="np-year">
