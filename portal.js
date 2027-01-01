@@ -18,7 +18,20 @@ import {
   toast,
 } from "./utils.js";
 
+const TR_MONTHS_PORTAL = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
+
 export async function renderPortal(container, { user, initialSharedFiles = [], onSharedConsumed, onChangePassword, onLogout }) {
+  function formatLateWindowLabel(monthLabel) {
+    const clean = String(monthLabel || "").trim();
+    if (!clean) return "sonraki ay maaşları";
+    const norm = clean.replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i").toLowerCase().replace(/\u0307/g, "");
+    const idx = TR_MONTHS_PORTAL.findIndex((m) => norm.includes(m.replace(/İ/g, "i").replace(/I/g, "i").replace(/ı/g, "i").toLowerCase().replace(/\u0307/g, "")));
+    if (idx < 0) return `${clean} maaşları`;
+    const nextMonth = TR_MONTHS_PORTAL[(idx + 1) % 12];
+    const pStart = Number(user.school?.pay_day_start || 1);
+    const pEnd = Number(user.school?.pay_day_end || 6);
+    return `${clean} maaşları (${pStart}-${pEnd} ${nextMonth})`;
+  }
   let state = {
     statusFilter: "ACTIONABLE", // ACTIONABLE (Bekliyor+Eksik+Ret), ALL, KONTROL, ONAYLANDI
     periodId: null, // defaults to active period; ISLETME is locked to active period only
@@ -365,6 +378,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
       if (onSharedConsumed) onSharedConsumed();
       if (res.late_payment_notice) {
         const notice = res.late_payment_notice;
+        const winLabel = notice.period_label_with_window || formatLateWindowLabel(notice.period_month);
         const box = openModal(`
           <div class="card-header">
             <div class="card-title" style="color:#b45309;">⏰ Geç Ödeme Bilgilendirmesi</div>
@@ -373,7 +387,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
           <div style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e; padding:14px 16px; border-radius:12px; font-size:14px; line-height:1.65; margin-bottom:14px;">
             <strong>✅ Dekontunuz başarıyla kaydedildi.</strong><br/><br/>
             Geç ödeme gerçekleştirdiğiniz için <strong>${esc(notice.record_month)}</strong> dönemi kapanmıştır.
-            Yüklediğiniz dekont sistemde kayıt altına alınmıştır ve <strong>${esc(notice.period_month)} maaşları ile işleme alınacaktır.</strong>
+            Yüklediğiniz dekont sistemde kayıt altına alınmıştır ve <strong>${esc(winLabel)} ile işleme alınacaktır.</strong>
           </div>
           <div style="font-size:12.5px; color:var(--text-muted); margin-bottom:14px;">
             👤 <strong>${esc(rec.student_name)}</strong> • 🏢 ${esc(rec.business_name)}
@@ -546,7 +560,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
               : !state.submissionOpen
               ? `<div class="closed-banner">🔒 Dekont toplama dönemi okul idaresi tarafından şu an kapatılmıştır. Mevcut durumlarınızı görüntüleyebilirsiniz.</div>`
               : selectedPeriodObj?.late_collection_mode
-              ? `<div class="closed-banner" style="background:#fffbeb; border-color:#fcd34d; color:#92400e;">🕒 <strong>Geç Ödeme Dönemi Aktif:</strong> Normal dönem kapanmıştır. Şu an yükleyeceğiniz dekontlar kayıt altına alınacak ve <strong>${esc(selectedPeriodObj.month_label || "sonraki ay")} maaşları ile işleme alınacaktır.</strong></div>`
+              ? `<div class="closed-banner" style="background:#fffbeb; border-color:#fcd34d; color:#92400e;">🕒 <strong>Geç Ödeme Dönemi Aktif:</strong> Normal dönem kapanmıştır. Şu an yükleyeceğiniz dekontlar kayıt altına alınacak ve <strong>${esc(formatLateWindowLabel(selectedPeriodObj.month_label))} ile işleme alınacaktır.</strong></div>`
               : ""
           }
 
@@ -670,7 +684,7 @@ export async function renderPortal(container, { user, initialSharedFiles = [], o
                             <span>${isApprOnly ? "🚫 Maaş hesaplanmadı" : `📎 ${r.active_file_count} belge`}</span>
                           </div>
 
-                          ${r.is_late_upload ? `<div style="background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:7px 10px; font-size:12px; font-weight:600;">🕒 Geç ödeme kaydı: <strong>${esc(selectedPeriodObj?.month_label || "sonraki ay")}</strong> maaşları ile işleme alınacaktır.</div>` : ""}
+                          ${r.is_late_upload ? `<div style="background:#fffbeb; border:1px solid #fde68a; color:#92400e; border-radius:8px; padding:7px 10px; font-size:12px; font-weight:600;">🕒 Geç ödeme kaydı: <strong>${esc(formatLateWindowLabel(selectedPeriodObj?.month_label))}</strong> ile işleme alınacaktır.</div>` : ""}
                           ${r.admin_note ? `<div class="card-note-box">💬 İdare Notu: ${esc(r.admin_note)}</div>` : ""}
 
                           <div style="display:flex; gap:8px; margin-top:auto; flex-wrap:wrap;">

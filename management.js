@@ -138,6 +138,9 @@ export async function renderManagement(container, { user, months, periods = [], 
     const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
     const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
     const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePayMonthLabel = TR_MONTHS[nextLateMNum % 12];
+    const payWindowStr = `${Number(schoolSettings?.pay_day_start || 1)}-${Number(schoolSettings?.pay_day_end || 6)} ${nextLatePayMonthLabel}`;
+    const nextLateMonthWithWindow = `${nextLateMonthLabel} maaşları (${payWindowStr})`;
     const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const periodOpts = periodsList
       .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
@@ -450,6 +453,9 @@ export async function renderManagement(container, { user, months, periods = [], 
     const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
     const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
     const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePayMonthLabel = TR_MONTHS[nextLateMNum % 12];
+    const payWindowStr = `${Number(schoolSettings?.pay_day_start || 1)}-${Number(schoolSettings?.pay_day_end || 6)} ${nextLatePayMonthLabel}`;
+    const nextLateMonthWithWindow = `${nextLateMonthLabel} maaşları (${payWindowStr})`;
     const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const periodOpts = periodsList
       .map((p) => `<option value="${p.id}" ${targetPeriodObj && p.id === targetPeriodObj.id ? "selected" : ""}>${esc(p.name)}${p.is_active ? " (Aktif)" : " (Arşiv)"}</option>`)
@@ -981,6 +987,9 @@ export async function renderManagement(container, { user, months, periods = [], 
     const nextLateMNum = activeMNum === 12 ? 1 : activeMNum + 1;
     const nextLateYear = activeMNum === 12 ? Number(activePeriodObj?.year || new Date().getFullYear()) + 1 : Number(activePeriodObj?.year || new Date().getFullYear());
     const nextLateMonthLabel = TR_MONTHS[nextLateMNum - 1];
+    const nextLatePayMonthLabel = TR_MONTHS[nextLateMNum % 12];
+    const payWindowStr = `${Number(schoolSettings?.pay_day_start || 1)}-${Number(schoolSettings?.pay_day_end || 6)} ${nextLatePayMonthLabel}`;
+    const nextLateMonthWithWindow = `${nextLateMonthLabel} maaşları (${payWindowStr})`;
     const nextLatePeriodName = buildPeriodFolderName(nextLateYear, nextLateMNum);
     const now = new Date();
     const defMonthNum = now.getMonth() === 0 ? 12 : now.getMonth();
@@ -1043,7 +1052,7 @@ export async function renderManagement(container, { user, months, periods = [], 
             ? `<div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:10px; padding:12px 14px; margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
                 <div style="flex:1; min-width:240px; font-size:12.5px; color:#92400e; line-height:1.45;">
                   <strong>🕒 Ayın 8'i / 9'u Geçişi — Dönemi Kapat & Geç Ödeme Modu (${esc(activePeriodObj.month_label || "")} → ${esc(nextLateMonthLabel)}):</strong><br/>
-                  e-MESEM girişi bitince tıklayın: <strong>${esc(activePeriodObj.name)}</strong> arşive kapanır, 2 ay önceki maaşlar tamamen kaldırılır, sadece ödenmeyen <strong>${esc(activePeriodObj.month_label || "")}</strong> kayıtları <strong>${esc(nextLatePeriodName)}</strong> dönemine geç ödeme olarak aktarılır ve yükleme yapan işletmelere <em>"Geç ödeme gerçekleştirdiğiniz için dönem kapanmıştır, ${esc(nextLateMonthLabel)} maaşları ile işleme alınacaktır"</em> bilgisi gösterilir.
+                  e-MESEM girişi bitince tıklayın: <strong>${esc(activePeriodObj.name)}</strong> arşive kapanır, 2 ay önceki maaşlar tamamen kaldırılır, sadece ödenmeyen <strong>${esc(activePeriodObj.month_label || "")}</strong> kayıtları <strong>${esc(nextLatePeriodName)}</strong> dönemine geç ödeme olarak aktarılır ve yükleme yapan işletmelere <em>"Geç ödeme gerçekleştirdiğiniz için dönem kapanmıştır, ${esc(nextLateMonthWithWindow)} ile işleme alınacaktır"</em> bilgisi gösterilir.
                 </div>
                 <button type="button" class="btn btn-warning" id="btn-close-open-late" style="white-space:nowrap;">
                   🔒 Dönemi Kapat & ${esc(nextLateMonthLabel)} Geç Ödeme Başlat
@@ -1098,11 +1107,11 @@ export async function renderManagement(container, { user, months, periods = [], 
 
       <div class="grid-2">
         <div class="card">
-          <div class="card-header"><div class="card-title">📥 e-MESEM (.xls) / Excel (.xlsx) Liste Yükle & Optimize Et</div></div>
+          <div class="card-header"><div class="card-title">📥 e-MESEM Devlet Katkısı (.xls) / Excel (.xlsx) Liste Yükle & Optimize Et</div></div>
           <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; padding:10px 12px; border-radius:9px; font-size:12.5px; margin-bottom:12px;">
-            <strong>🤖 Otomatik e-MESEM Hesaplama & Akıllı Güncelleme:</strong>
-            e-MESEM'den indirdiğiniz ham <strong>.xls (HTML)</strong> dosyasını doğrudan yükleyebilirsiniz!
-            <strong>9-10-11. sınıflar %30</strong>, <strong>12. sınıf ve U.T. (Telafi) %50</strong> oranıyla <code>(Ücret/30)×Gün</code> hesaplanır; aynı işletmedeki çift satırlar tek maaşta birleşir, farklı işletmeler ayrı satır olur, <strong>Gün=0 → 0 TL</strong> yazılır.
+            <strong>🤖 Hazır Maaşlı e-MESEM Okuma & Akıllı Güncelleme:</strong>
+            e-MESEM Devlet Katkısı <strong>.xls</strong> dosyasındaki <strong>Ücret</strong> sütunu doluysa maaşlar <strong>doğrudan tablodan hazır alınır</strong> (asgari ücret girmeniz gerekmez!).
+            Aynı işletmedeki çift satırların ücretleri otomatik toplanır, farklı işletmeler ayrı satır olur, <strong>Gün=0 → 0 TL</strong> yazılır.
             Listeyi sonradan tekrar yüklerseniz onaylı/yüklü dekontlara dokunmadan sadece yeni/değişen kayıtları optimize eder.
           </div>
           <form id="excel-import-form">
@@ -1116,14 +1125,14 @@ export async function renderManagement(container, { user, months, periods = [], 
                   : ""
               }
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">💰 Net Asgari Ücret (TL)</label>
-                <input class="input" type="number" step="0.01" name="min_wage_net" id="import-min-wage" value="${esc(schoolSettings?.min_wage_net || 22104.67)}" required />
-                <span style="font-size:11px; color:var(--text-muted);">Ocak vb. zamda buradan değiştirin</span>
+                <label class="form-label">📅 Maaş Ayı</label>
+                <input class="input" name="month_label" id="import-month-label" value="${esc(targetPeriodObj?.month_label || schoolSettings?.active_month || "Aralık")}" placeholder="Örn: Aralık / Ocak" required />
+                <span style="font-size:11px; color:var(--text-muted);">Yüklenen dosyanın maaş ayı</span>
               </div>
               <div class="form-group" style="margin-bottom:0;">
-                <label class="form-label">📅 Maaş Ayı (e-MESEM için)</label>
-                <input class="input" name="month_label" id="import-month-label" value="${esc(targetPeriodObj?.month_label || schoolSettings?.active_month || "Aralık")}" placeholder="Örn: Aralık / Ocak" required />
-                <span style="font-size:11px; color:var(--text-muted);">e-MESEM dosyasında ay etiketi</span>
+                <label class="form-label">💰 Yedek Asgari Ücret (Opsiyonel)</label>
+                <input class="input" type="number" step="0.01" name="min_wage_net" id="import-min-wage" value="${esc(schoolSettings?.min_wage_net || 22104.67)}" />
+                <span style="font-size:11px; color:var(--text-muted);">Yalnızca dosyada Ücret boşsa kullanılır</span>
               </div>
             </div>
             <div class="form-group">
@@ -1373,7 +1382,7 @@ export async function renderManagement(container, { user, months, periods = [], 
         `'${activePeriodObj.name}' dönemi kapatılıp '${nextLatePeriodName}' için Geç Ödeme Modu başlatılsın mı?\n\n` +
         `• 2 ay önceki maaşlar tamamen kapatılır (taşınmaz).\n` +
         `• Sadece ödenmeyen ${activePeriodObj.month_label || ""} kayıtları yeni döneme aktarılır.\n` +
-        `• İşletmeler dekont yüklediğinde "${nextLateMonthLabel} maaşları ile işleme alınacaktır" uyarısı alır.\n` +
+        `• İşletmeler dekont yüklediğinde "${nextLateMonthWithWindow} ile işleme alınacaktır" uyarısı alır.\n` +
         `• Ay başında ${nextLateMonthLabel} Excel listesini yüklediğinizde geç ödeme modu otomatik kapanır.`;
       if (!confirm(msg)) return;
       const btn = e.currentTarget;
@@ -1613,8 +1622,8 @@ export async function renderManagement(container, { user, months, periods = [], 
         const box = openModal(`
           <div class="card-header">
             <div>
-              <div class="card-title">👁️ Hesaplama Önizlemesi (${parsed.format === "emesem" ? "e-MESEM Otomatik Hesaplama" : "Excel"})</div>
-              <div style="font-size:12px; color:var(--text-muted);">Net Asgari Ücret: <strong>${formatTL(minWageNet)}</strong> • Ay: <strong>${esc(monthLabel)}</strong> • Ham Satır: <strong>${st.raw_rows}</strong> → Net Kayıt: <strong>${st.final_rows}</strong></div>
+              <div class="card-title">👁️ Liste Önizlemesi (${st.amount_source === "table" ? "e-MESEM Hazır Ücretler" : parsed.format === "emesem" ? "e-MESEM Otomatik Hesaplama" : "Excel"})</div>
+              <div style="font-size:12px; color:var(--text-muted);">Ücret Kaynağı: <strong>${st.amount_source === "table" ? "Tablodan Hazır Alındı" : `Asgari Ücret (${formatTL(minWageNet)})`}</strong> • Ay: <strong>${esc(monthLabel)}</strong> • Ham Satır: <strong>${st.raw_rows}</strong> → Net Kayıt: <strong>${st.final_rows}</strong></div>
             </div>
             <button class="btn btn-ghost btn-sm" id="pi-close">✕</button>
           </div>

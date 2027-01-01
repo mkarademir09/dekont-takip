@@ -288,6 +288,7 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
   const grouped = new Map();
   let rawRows = 0;
   let mergedCount = 0;
+  let readyAmountRows = 0;
   const mergedExamples = [];
 
   for (const tr of rowsToScan) {
@@ -303,6 +304,11 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
     const utText = (tds[colMap.ut]?.textContent || "").replace(/\s+/g, " ").trim();
     const daysRaw = (tds[colMap.days]?.textContent || "").trim().replace(",", ".");
     const days = Math.max(0, Number(daysRaw) || 0);
+    const rawAmtText = colMap.amount != null ? (tds[colMap.amount]?.textContent || "").trim() : "";
+    const parsedAmt = rawAmtText ? parseTurkishAmount(rawAmtText) : null;
+    const hasRowAmt = parsedAmt !== null && !isNaN(parsedAmt);
+    if (hasRowAmt && parsedAmt > 0) readyAmountRows++;
+    const rowAmt = hasRowAmt ? Math.max(0, Math.round(parsedAmt * 100) / 100) : null;
 
     const key = `${norm(biz)}|${norm(stu)}`;
     if (grouped.has(key)) {
@@ -311,6 +317,11 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
       ex.days = Math.min(30, ex.days + days);
       ex.grade = Math.max(ex.grade, grade);
       if (utText) ex.ut_text = utText;
+      if (ex.table_amount !== null && rowAmt !== null) {
+        ex.table_amount = Math.round((ex.table_amount + rowAmt) * 100) / 100;
+      } else if (rowAmt !== null) {
+        ex.table_amount = rowAmt;
+      }
       ex.merged_rows += 1;
       mergedCount++;
       mergedExamples.push(`${stu} (${biz}): ${prevDays}+${days}=${ex.days} gün`);
@@ -321,6 +332,7 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
         grade,
         ut_text: utText,
         days,
+        table_amount: rowAmt,
         merged_rows: 1,
       });
     }
@@ -330,6 +342,7 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
     throw new Error("e-MESEM tablosunda okunabilir öğrenci satırı bulunamadı.");
   }
 
+  const useTableAmounts = readyAmountRows > 0;
   const mLabel = String(monthLabel || "Aralık").trim() || "Aralık";
   const records = [];
   let zeroDayCount = 0;
@@ -342,24 +355,29 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
       utText: item.ut_text,
       days: item.days,
     });
+    let finalAmount = calc.amount;
+    if (useTableAmounts && item.table_amount !== null) {
+      finalAmount = item.days <= 0 ? 0 : item.table_amount;
+    }
     if (item.days <= 0) zeroDayCount++;
-    totalAmount += calc.amount;
+    totalAmount += finalAmount;
 
     records.push({
       business_name: item.business_name,
       student_name: item.student_name,
       month: mLabel,
-      expected_amount: calc.amount,
+      expected_amount: finalAmount,
       teacher_name: "",
       status: "BEKLIYOR",
       admin_note: "",
-      external_id: `${item.student_name} - ${mLabel} - ${calc.amount.toFixed(2)} - ${item.business_name}`,
+      external_id: `${item.student_name} - ${mLabel} - ${finalAmount.toFixed(2)} - ${item.business_name}`,
       // Extra preview metadata (ignored by DB, helpful in preview UI)
       _grade: item.grade,
       _ut: item.ut_text,
       _days: item.days,
       _rate_pct: calc.ratePct,
       _merged_rows: item.merged_rows,
+      _from_table: useTableAmounts && item.table_amount !== null,
     });
   }
 
@@ -374,6 +392,7 @@ export function parseEmesemHtml(htmlText, { minWageNet = 22104.67, monthLabel = 
       merged_examples: mergedExamples,
       zero_day_count: zeroDayCount,
       total_amount: Math.round(totalAmount * 100) / 100,
+      amount_source: useTableAmounts ? "table" : "calculated",
     },
   };
 }

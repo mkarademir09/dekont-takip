@@ -430,6 +430,18 @@ function guessMonthNumFromLabel(label) {
   return new Date().getMonth() + 1;
 }
 
+function formatLateMonthWithWindow(monthLabel, school) {
+  const clean = String(monthLabel || "").trim() || "sonraki ay";
+  const mNum = guessMonthNumFromLabel(clean);
+  const nextMonth = TR_MONTHS[mNum % 12];
+  const pStart = Number(school?.pay_day_start || 1);
+  const pEnd = Number(school?.pay_day_end || 6);
+  const normClean = trNormKey(clean);
+  const hasKnownMonth = TR_MONTHS.some((m) => normClean.includes(trNormKey(m)));
+  if (!hasKnownMonth) return `${clean} maaşları`;
+  return `${clean} maaşları (${pStart}-${pEnd} ${nextMonth})`;
+}
+
 function serializePeriod(p, countsMap = null) {
   const fUrl = (id) => (id ? `https://drive.google.com/drive/folders/${id}` : "");
   return {
@@ -1503,10 +1515,11 @@ export default {
 
         if (b.notify_all) {
           try {
+            const lateWin = formatLateMonthWithWindow(nextMonthLabel, school);
             await broadcastSchoolNotification(
               env, school.id, "UNSUBMITTED_ALL",
               `🕒 ${srcPeriod.month_label || srcPeriod.name} Dönemi Kapandı (Geç Ödeme Açık)`,
-              `Normal dönem kapanmıştır. Eksik ${srcPeriod.month_label || ""} dekontlarınızı yüklemeye devam edebilirsiniz; geç ödeme olarak ${nextMonthLabel} maaşları ile işleme alınacaktır.`,
+              `Normal dönem kapanmıştır. Eksik ${srcPeriod.month_label || ""} dekontlarınızı yüklemeye devam edebilirsiniz; geç ödeme olarak ${lateWin} ile işleme alınacaktır.`,
               "warning", "ALL", nextPeriod.id
             );
           } catch {}
@@ -2138,11 +2151,13 @@ export default {
           await env.DB.prepare("INSERT INTO audit_logs (school_id, record_id, actor_name, actor_role, action, detail) VALUES (?, ?, ?, ?, 'UPLOAD', ?)").bind(school.id, recId, user.full_name, user.role, `${uploadedNames.length} dekont Drive'a yüklendi${isLateNow ? " (Geç Ödeme → Sonraki Dönem)" : ""}`).run();
         }
 
+        const latePeriodWithWindow = formatLateMonthWithWindow(recPeriod?.month_label || school.active_month || "sonraki ay", school);
         const latePaymentNotice = isLateNow
           ? {
               period_month: recPeriod?.month_label || school.active_month || "sonraki ay",
+              period_label_with_window: latePeriodWithWindow,
               record_month: rec.month || "",
-              message: `Geç ödeme gerçekleştirdiğiniz için ${rec.month || "ilgili"} dönemi kapanmıştır. Yüklediğiniz dekont kaydedilmiştir ve ${recPeriod?.month_label || "sonraki ay"} maaşları ile işleme alınacaktır.`,
+              message: `Geç ödeme gerçekleştirdiğiniz için ${rec.month || "ilgili"} dönemi kapanmıştır. Yüklediğiniz dekont kaydedilmiştir ve ${latePeriodWithWindow} ile işleme alınacaktır.`,
             }
           : null;
 
